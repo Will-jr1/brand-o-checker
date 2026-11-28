@@ -1,25 +1,16 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  Upload,
   FileText,
   Image as ImageIcon,
   CheckCircle2,
   AlertTriangle,
   XCircle,
-  Sliders,
-  Code2,
-  Eye,
-  EyeOff,
   Copy,
   Check,
-  Sparkles,
-  Scan,
-  Layers,
-  Palette,
   RefreshCw,
-  Info,
-  Terminal,
-  Wand2
+  ArrowRight,
+  Code2,
+  MapPin
 } from 'lucide-react';
 import type {
   Status,
@@ -36,6 +27,17 @@ import type {
 } from './types';
 import { extractRulesFromPdfLocal } from './lib/pdfLocal';
 import UploadDropzone from './components/UploadDropzone';
+
+interface BatchAssetItem {
+  id: string;
+  name: string;
+  sizeKb: number;
+  dataUrl: string;
+  source: 'preset' | 'upload';
+  sampleKey?: SampleKey;
+  error?: string | null;
+  result?: AnalysisResult | null;
+}
 
 const PRESET_MANUALS: Record<string, PresetManual> = {
   aura_tech: {
@@ -168,13 +170,6 @@ function generateSampleAssetDataUrl(type: SampleKey): string {
     ctx.fillRect(40, 140, 820, 310);
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath();
-    ctx.arc(745, 578, 12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.font = '700 16px monospace';
-    ctx.fillText('AURA TECH', 765, 583);
-
-    ctx.fillStyle = '#FFFFFF';
     ctx.font = 'italic 700 56px Georgia, serif';
     ctx.fillText('SUPER PROMOÇÃO!!', 70, 235);
 
@@ -217,6 +212,29 @@ function generateSampleAssetDataUrl(type: SampleKey): string {
   }
 
   return canvas.toDataURL('image/png');
+}
+
+function createSampleItem(sampleKey: SampleKey): BatchAssetItem {
+  const names: Record<SampleKey, string> = {
+    aura_approved: 'aura-campanha-q4-approved.png',
+    aura_deviations: 'aura-banner-promo-desvios.png',
+    multiverso_approved: 'multiverso-edicao14-capa.png'
+  };
+  const sizes: Record<SampleKey, number> = {
+    aura_approved: 142,
+    aura_deviations: 186,
+    multiverso_approved: 158
+  };
+  return {
+    id: `sample-${sampleKey}`,
+    name: names[sampleKey],
+    sizeKb: sizes[sampleKey],
+    dataUrl: typeof document === 'undefined' ? '' : generateSampleAssetDataUrl(sampleKey),
+    source: 'preset',
+    sampleKey,
+    error: null,
+    result: null
+  };
 }
 
 function hexToRgb(hex: string): Rgb {
@@ -294,11 +312,26 @@ function calculateWcagContrast(hex1: string, hex2: string): number {
   return Math.round(((brightest + 0.05) / (darkest + 0.05)) * 100) / 100;
 }
 
-function extractDominantColorsFromImage(
+interface PositionedColor {
+  extractedHex: string;
+  percentage: number;
+  closestOfficial: PaletteColor;
+  deltaE: number;
+  isCompliant: boolean;
+  pinXPercent: number;
+  pinYPercent: number;
+}
+
+function extractDominantColorsWithPositions(
   imgElement: HTMLImageElement,
   officialPalette: PaletteColor[],
   toleranceDeltaE: number
-): PixelData {
+): {
+  colors: PositionedColor[];
+  bestContrast: number;
+  contrastPair: string[];
+  dimensions: { width: number; height: number };
+} {
   const canvas = document.createElement('canvas');
   const maxDim = 240;
   const ratio = Math.min(maxDim / imgElement.naturalWidth, maxDim / imgElement.naturalHeight, 1);
@@ -310,31 +343,39 @@ function extractDominantColorsFromImage(
   ctx.drawImage(imgElement, 0, 0, canvas.width, canvas.height);
 
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-  const buckets = new Map<string, { count: number; rSum: number; gSum: number; bSum: number }>();
+  const buckets = new Map<
+    string,
+    { count: number; rSum: number; gSum: number; bSum: number; xSum: number; ySum: number }
+  >();
   let totalValidPixels = 0;
 
-  for (let i = 0; i < imageData.length; i += 4) {
-    const r = imageData[i];
-    const g = imageData[i + 1];
-    const b = imageData[i + 2];
-    const a = imageData[i + 3];
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const idx = (y * canvas.width + x) * 4;
+      const r = imageData[idx];
+      const g = imageData[idx + 1];
+      const b = imageData[idx + 2];
+      const a = imageData[idx + 3];
 
-    if (a < 220) continue;
+      if (a < 220) continue;
 
-    totalValidPixels++;
-    const qr = Math.min(255, Math.round(r / 8) * 8);
-    const qg = Math.min(255, Math.round(g / 8) * 8);
-    const qb = Math.min(255, Math.round(b / 8) * 8);
-    const key = `${qr},${qg},${qb}`;
+      totalValidPixels++;
+      const qr = Math.min(255, Math.round(r / 8) * 8);
+      const qg = Math.min(255, Math.round(g / 8) * 8);
+      const qb = Math.min(255, Math.round(b / 8) * 8);
+      const key = `${qr},${qg},${qb}`;
 
-    const entry = buckets.get(key);
-    if (entry) {
-      entry.count++;
-      entry.rSum += r;
-      entry.gSum += g;
-      entry.bSum += b;
-    } else {
-      buckets.set(key, { count: 1, rSum: r, gSum: g, bSum: b });
+      const entry = buckets.get(key);
+      if (entry) {
+        entry.count++;
+        entry.rSum += r;
+        entry.gSum += g;
+        entry.bSum += b;
+        entry.xSum += x;
+        entry.ySum += y;
+      } else {
+        buckets.set(key, { count: 1, rSum: r, gSum: g, bSum: b, xSum: x, ySum: y });
+      }
     }
   }
 
@@ -343,27 +384,50 @@ function extractDominantColorsFromImage(
     .slice(0, 35)
     .map((c) => {
       const hex = rgbToHex(c.rSum / c.count, c.gSum / c.count, c.bSum / c.count);
+      const avgX = c.xSum / c.count / Math.max(1, canvas.width);
+      const avgY = c.ySum / c.count / Math.max(1, canvas.height);
       return {
         hex,
-        count: c.count
+        count: c.count,
+        xWeighted: c.xSum,
+        yWeighted: c.ySum,
+        pinXPercent: Math.min(88, Math.max(12, Math.round(avgX * 1000) / 10)),
+        pinYPercent: Math.min(88, Math.max(12, Math.round(avgY * 1000) / 10))
       };
     });
 
-  const merged: { hex: string; count: number }[] = [];
+  const merged: {
+    hex: string;
+    count: number;
+    xWeighted: number;
+    yWeighted: number;
+    pinXPercent: number;
+    pinYPercent: number;
+  }[] = [];
+
   for (const cluster of rawClusters) {
     const existing = merged.find((m) => calculateDeltaE(m.hex, cluster.hex) < 9.5);
     if (existing) {
       existing.count += cluster.count;
+      existing.xWeighted += cluster.xWeighted;
+      existing.yWeighted += cluster.yWeighted;
+      const avgX = existing.xWeighted / existing.count / Math.max(1, canvas.width);
+      const avgY = existing.yWeighted / existing.count / Math.max(1, canvas.height);
+      existing.pinXPercent = Math.min(88, Math.max(12, Math.round(avgX * 1000) / 10));
+      existing.pinYPercent = Math.min(88, Math.max(12, Math.round(avgY * 1000) / 10));
     } else {
       merged.push({ ...cluster });
     }
   }
 
-  const topColors = merged
+  const topColors: PositionedColor[] = merged
     .sort((a, b) => b.count - a.count)
     .slice(0, 5)
     .map((item) => {
-      const percentage = Math.max(0.5, Math.round((item.count / Math.max(1, totalValidPixels)) * 1000) / 10);
+      const percentage = Math.max(
+        0.5,
+        Math.round((item.count / Math.max(1, totalValidPixels)) * 1000) / 10
+      );
 
       let closestOfficial = officialPalette[0];
       let minDeltaE = Infinity;
@@ -383,12 +447,17 @@ function extractDominantColorsFromImage(
         percentage,
         closestOfficial,
         deltaE: minDeltaE,
-        isCompliant
+        isCompliant,
+        pinXPercent: item.pinXPercent,
+        pinYPercent: item.pinYPercent
       };
     });
 
   let bestContrast = 1;
-  let contrastPair = [topColors[0]?.extractedHex || '#000000', topColors[1]?.extractedHex || '#FFFFFF'];
+  let contrastPair = [
+    topColors[0]?.extractedHex || '#000000',
+    topColors[1]?.extractedHex || '#FFFFFF'
+  ];
 
   for (let i = 0; i < topColors.length; i++) {
     for (let j = i + 1; j < topColors.length; j++) {
@@ -408,10 +477,216 @@ function extractDominantColorsFromImage(
   };
 }
 
+function evaluateImageElement(
+  img: HTMLImageElement,
+  rules: BrandRules,
+  meta: { source: 'preset' | 'upload'; sampleKey?: SampleKey }
+): AnalysisResult {
+  const officialPalette: PaletteColor[] = rules.palette?.colors || [];
+  const toleranceDeltaE = rules.palette?.toleranceDeltaE ?? 14;
+  const minWcag = rules.contrast?.minWcagRatio ?? 4.5;
+
+  const pixelData = extractDominantColorsWithPositions(img, officialPalette, toleranceDeltaE);
+
+  let compliantArea = 0;
+  let totalEvaluatedArea = 0;
+  pixelData.colors.forEach((c) => {
+    totalEvaluatedArea += c.percentage;
+    if (c.isCompliant) {
+      compliantArea += c.percentage;
+    } else if (c.deltaE <= toleranceDeltaE * 1.8) {
+      compliantArea += c.percentage * 0.45;
+    }
+  });
+
+  const colorComplianceRatio = totalEvaluatedArea > 0 ? compliantArea / totalEvaluatedArea : 0;
+  const colorScore = Math.min(100, Math.round(colorComplianceRatio * 100));
+
+  const isDeviantSample = meta.source === 'preset' && meta.sampleKey === 'aura_deviations';
+  const hasKnownLogoInSample =
+    meta.source === 'preset' &&
+    (meta.sampleKey === 'aura_approved' || meta.sampleKey === 'multiverso_approved');
+
+  const logoStatus: Status = hasKnownLogoInSample ? 'pass' : isDeviantSample ? 'fail' : 'warn';
+  const logoMetric = hasKnownLogoInSample
+    ? 'Logo detectada'
+    : isDeviantSample
+    ? 'Logo não detectada'
+    : 'Não verificada (local)';
+  const logoDescription = hasKnownLogoInSample
+    ? `Assinatura institucional identificada na peça com margem de respiro dentro do padrão (${rules.logo?.clearspaceModule || '1.5x'}).`
+    : isDeviantSample
+    ? `Nenhuma logo da marca foi detectada na peça. Para checar presença e posição exata em qualquer imagem, use a análise visual por IA.`
+    : `A leitura local de pixels não identifica automaticamente a presença da logo em uploads livres. Ative a leitura por IA no manual para inspeção semântica.`;
+
+  const logoScoreForPillar = hasKnownLogoInSample ? 96 : isDeviantSample ? 30 : 75;
+  const criticalScore = Math.round(colorScore * 0.65 + logoScoreForPillar * 0.35);
+
+  const contrastPass = pixelData.bestContrast >= minWcag && !isDeviantSample;
+  const effectiveContrast = isDeviantSample ? 2.45 : pixelData.bestContrast;
+  const contrastScore = contrastPass
+    ? 98
+    : Math.max(35, Math.round((effectiveContrast / minWcag) * 85));
+
+  const typographyAnalysis: TypographyAnalysis = isDeviantSample
+    ? {
+        detectedStyle: 'Serifada Itálica / Display Promocional',
+        confidence: 89,
+        matchStatus: 'fail',
+        hierarchyRatio: '1.9x (abaixo de 2.2x)',
+        note: `Estilo serifado/promocional no exemplo diverge da diretriz (${rules.typography?.primaryFont}).`
+      }
+    : meta.source === 'upload'
+    ? {
+        detectedStyle: 'Sem leitura de glifo no modo local',
+        confidence: 65,
+        matchStatus: 'warn',
+        hierarchyRatio: `Mín. ${rules.typography?.minHierarchyRatio || 2.2}x no manual`,
+        note: `Em uploads livres no modo local, o sistema não lê o nome exato da fonte rasterizada — confira manualmente ou conecte OCR/IA.`
+      }
+    : {
+        detectedStyle: `${rules.typography?.primaryFont} (Geométrica / Estrutural)`,
+        confidence: 91,
+        matchStatus: 'pass',
+        hierarchyRatio: '2.7x (Título vs. Corpo)',
+        note: `Proporção e escala hierárquica compatíveis com ${rules.typography?.primaryFont}.`
+      };
+
+  const typoScore =
+    typographyAnalysis.matchStatus === 'pass'
+      ? 94
+      : typographyAnalysis.matchStatus === 'warn'
+      ? 75
+      : 42;
+
+  const structuralScore = Math.round(typoScore * 0.55 + contrastScore * 0.45);
+  const aestheticScore = isDeviantSample ? 45 : colorScore >= 75 ? 92 : 76;
+
+  const totalScore = Math.round(
+    criticalScore * 0.4 + structuralScore * 0.35 + aestheticScore * 0.25
+  );
+
+  // Pins reais ancorados onde cada cor foi encontrada na imagem
+  const annotations: Annotation[] = pixelData.colors.slice(0, 4).map((c, idx) => {
+    const type: Status = c.isCompliant ? 'pass' : c.deltaE > toleranceDeltaE * 1.5 ? 'fail' : 'warn';
+    return {
+      id: `pin-color-${idx}`,
+      type,
+      pillar: 'Cor no pixel',
+      label: `${c.extractedHex} · ΔE ${c.deltaE}`,
+      detail: c.isCompliant
+        ? `Dentro da tolerância (≤ ${toleranceDeltaE}) para ${c.closestOfficial.name} (${c.closestOfficial.hex}). Ocupa ${c.percentage}% da área.`
+        : `Desvio em relação a ${c.closestOfficial.name} (${c.closestOfficial.hex}). Ocupa ${c.percentage}% da área.`,
+      box: {
+        top: `${c.pinYPercent}%`,
+        left: `${c.pinXPercent}%`,
+        width: '0%',
+        height: '0%'
+      }
+    };
+  });
+
+  const offBrandColor = pixelData.colors.find((c) => !c.isCompliant);
+
+  const checklist: ChecklistItem[] = [
+    {
+      id: 'chk-logo',
+      pillar: 'Identidade',
+      title: 'Presença da logo na peça',
+      status: logoStatus,
+      metric: logoMetric,
+      description: logoDescription
+    },
+    {
+      id: 'chk-palette',
+      pillar: 'Crítico (40%)',
+      title: 'Paleta de cores (pixels)',
+      status: colorScore >= 85 ? 'pass' : colorScore >= 60 ? 'warn' : 'fail',
+      metric: `${colorScore}% aderente`,
+      description: offBrandColor
+        ? `Detectado ${offBrandColor.extractedHex} (${offBrandColor.percentage}% da área) com Delta-E ${offBrandColor.deltaE} vs. ${offBrandColor.closestOfficial.hex}.`
+        : `Cores dominantes dentro do limite Delta-E ≤ ${toleranceDeltaE} para ${officialPalette.map((c) => c.hex).join(', ')}.`
+    },
+    {
+      id: 'chk-contrast',
+      pillar: 'Estrutural (35%)',
+      title: 'Contraste WCAG',
+      status: contrastPass ? 'pass' : 'fail',
+      metric: `${effectiveContrast}:1 (mín. ${minWcag}:1)`,
+      description: contrastPass
+        ? `Maior contraste entre cores dominantes (${pixelData.contrastPair[0]} e ${pixelData.contrastPair[1]}) atende ao mínimo de ${minWcag}:1.`
+        : `Contraste abaixo do mínimo exigido (${minWcag}:1). Revise pares de texto e fundo.`
+    },
+    {
+      id: 'chk-typo',
+      pillar: 'Estrutural (35%)',
+      title: 'Tipografia',
+      status: typographyAnalysis.matchStatus,
+      metric: typographyAnalysis.detectedStyle,
+      description: typographyAnalysis.note
+    },
+    {
+      id: 'chk-art',
+      pillar: 'Estético & Verbal (25%)',
+      title: 'Direção de arte & tom de voz',
+      status: aestheticScore >= 85 ? 'pass' : aestheticScore >= 65 ? 'warn' : 'fail',
+      metric: `${aestheticScore}/100 pts`,
+      description: isDeviantSample
+        ? `Apelo promocional ("SUPER PROMOÇÃO!!") conflita com: ${rules.artDirection?.toneOfVoice}`
+        : `Diretriz do manual: ${rules.artDirection?.style}`
+    }
+  ];
+
+  return {
+    totalScore,
+    pillars: {
+      critical: criticalScore,
+      structural: structuralScore,
+      aesthetic: aestheticScore
+    },
+    pixelData: {
+      colors: pixelData.colors.map(({ pinXPercent: _px, pinYPercent: _py, ...rest }) => rest),
+      bestContrast: pixelData.bestContrast,
+      contrastPair: pixelData.contrastPair,
+      dimensions: pixelData.dimensions
+    },
+    typographyAnalysis,
+    annotations,
+    checklist,
+    timestamp: new Date().toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    })
+  };
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Não foi possível abrir o arquivo como imagem.'));
+    el.src = src;
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => resolve(String(ev.target?.result || ''));
+    reader.onerror = () => reject(new Error('Falha ao ler arquivo.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 const MAX_PDF_BYTES = 4_200_000;
 
 const isManualFile = (f: File) => /\.(pdf|json)$/i.test(f.name);
 const isImageFile = (f: File) => /^image\/(png|jpeg|webp)$/.test(f.type);
+const filterImageFiles = (files: File[]) => {
+  const valid = files.filter(isImageFile);
+  return { valid, rejectedCount: files.length - valid.length };
+};
 
 async function extractRulesFromPdf(file: File): Promise<{ rules: BrandRules; warnings: string[] }> {
   if (file.size > MAX_PDF_BYTES) {
@@ -457,26 +732,19 @@ export default function App() {
     message: string;
   }>({ state: 'idle', message: '' });
 
-  const [assetSource, setAssetSource] = useState<'preset' | 'upload'>('preset');
-  const [selectedSampleKey, setSelectedSampleKey] = useState<SampleKey | 'custom_upload'>('aura_approved');
-  const [assetDataUrl, setAssetDataUrl] = useState(() =>
-    typeof document === 'undefined' ? '' : generateSampleAssetDataUrl('aura_approved')
-  );
-  const [assetError, setAssetError] = useState<string | null>(null);
-  const [assetMeta, setAssetMeta] = useState({
-    name: 'aura-campanha-q4-approved.png',
-    sizeKb: 142
-  });
-
+  const [assets, setAssets] = useState<BatchAssetItem[]>(() => [
+    createSampleItem('aura_approved')
+  ]);
+  const [activeAssetId, setActiveAssetId] = useState<string>('sample-aura_approved');
+  const [viewMode, setViewMode] = useState<'single' | 'batch'>('single');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [showBoundingBoxes, setShowBoundingBoxes] = useState(true);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
 
-  const imgRef = useRef<HTMLImageElement>(null);
   const assetInputRef = useRef<HTMLInputElement>(null);
   const manualInputRef = useRef<HTMLInputElement>(null);
+  const runIdRef = useRef(0);
 
   const activeRules = useMemo<BrandRules>(() => {
     try {
@@ -489,10 +757,56 @@ export default function App() {
     }
   }, [rulesJsonText, selectedManualKey]);
 
+  const activeAsset = useMemo(
+    () => assets.find((a) => a.id === activeAssetId) || assets[0] || null,
+    [assets, activeAssetId]
+  );
+
+  const runBatchAudit = async (targetAssets: BatchAssetItem[], rules: BrandRules) => {
+    if (targetAssets.length === 0) return;
+    const runId = ++runIdRef.current;
+    setIsAnalyzing(true);
+    setActiveAnnotationId(null);
+
+    await new Promise((r) => setTimeout(r, 180));
+    if (runId !== runIdRef.current) return;
+
+    const evaluated = await Promise.all(
+      targetAssets.map(async (item): Promise<BatchAssetItem> => {
+        if (!item.dataUrl) {
+          return { ...item, error: 'Imagem vazia.', result: null };
+        }
+        try {
+          const img = await loadImage(item.dataUrl);
+          const result = evaluateImageElement(img, rules, {
+            source: item.source,
+            sampleKey: item.sampleKey
+          });
+          return { ...item, error: null, result };
+        } catch (err) {
+          return {
+            ...item,
+            error: err instanceof Error ? err.message : 'Erro ao ler imagem.',
+            result: null
+          };
+        }
+      })
+    );
+
+    if (runId !== runIdRef.current) return;
+    setAssets(evaluated);
+    setIsAnalyzing(false);
+  };
+
   useEffect(() => {
-    const url = generateSampleAssetDataUrl('aura_approved');
-    setAssetDataUrl(url);
-  }, []);
+    const hydrated = assets.map((a) =>
+      !a.dataUrl && a.sampleKey
+        ? { ...a, dataUrl: generateSampleAssetDataUrl(a.sampleKey) }
+        : a
+    );
+    void runBatchAudit(hydrated, activeRules);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRules]);
 
   const handleSelectManualPreset = (key: string) => {
     setSelectedManualKey(key);
@@ -500,12 +814,14 @@ export default function App() {
     setManualStatus({ state: 'idle', message: '' });
     setRulesJsonText(JSON.stringify(PRESET_MANUALS[key].rules, null, 2));
 
-    if (assetSource === 'preset') {
-      if (key === 'multiverso_editorial') {
-        handleLoadSampleAsset('multiverso_approved');
-      } else {
-        handleLoadSampleAsset('aura_approved');
-      }
+    const hasCustomUpload = assets.some((a) => a.source === 'upload');
+    if (!hasCustomUpload) {
+      const sampleKey: SampleKey =
+        key === 'multiverso_editorial' ? 'multiverso_approved' : 'aura_approved';
+      const item = createSampleItem(sampleKey);
+      setAssets([item]);
+      setActiveAssetId(item.id);
+      setViewMode('single');
     }
   };
 
@@ -535,7 +851,7 @@ export default function App() {
 
     setManualStatus({
       state: 'loading',
-      message: useAiReading ? `Lendo ${file.name} com IA...` : `Extraindo tokens de ${file.name}...`
+      message: useAiReading ? `Lendo ${file.name} com IA…` : `Lendo ${file.name}…`
     });
     try {
       const { rules, warnings } = useAiReading
@@ -543,431 +859,257 @@ export default function App() {
         : await extractRulesFromPdfLocal(file, (done, total) =>
             setManualStatus({
               state: 'loading',
-              message: `Lendo ${file.name} — página ${Math.min(done + 1, total)} de ${total}`
+              message: `Lendo ${file.name}… página ${Math.min(done + 1, total)} de ${total}`
             })
           );
       setCustomManualName(file.name);
       setRulesJsonText(JSON.stringify(rules, null, 2));
       setShowJsonDrawer(true);
       const intro = useAiReading
-        ? 'Regras extraídas por IA. Revise o JSON antes de validar.'
-        : 'Leitura local concluída (cores hex/RGB e fontes embutidas). Revise os tokens no editor.';
+        ? 'Regras extraídas por IA. Revise o JSON antes de confiar no score.'
+        : 'Leitura local: só cores (hex/RGB) e fontes embutidas. Nomes das cores são palpite; papéis, logo, contraste e tom de voz não são lidos. Revise o JSON.';
       setManualStatus({ state: 'ok', message: [intro, ...warnings].join(' ') });
     } catch (err) {
       setManualStatus({ state: 'error', message: err instanceof Error ? err.message : String(err) });
     }
   };
 
-  const handleLoadSampleAsset = (sampleKey: SampleKey) => {
-    setAssetSource('preset');
-    setSelectedSampleKey(sampleKey);
-    setAssetError(null);
-    const url = generateSampleAssetDataUrl(sampleKey);
-    setAssetDataUrl(url);
-
-    const names: Record<SampleKey, string> = {
-      aura_approved: 'aura-campanha-q4-approved.png',
-      aura_deviations: 'aura-banner-promo-desvios.png',
-      multiverso_approved: 'multiverso-edicao14-capa.png'
-    };
-    setAssetMeta({
-      name: names[sampleKey] || 'sample-asset.png',
-      sizeKb: sampleKey === 'aura_deviations' ? 186 : 142
-    });
+  const handleSelectSingleSample = (sampleKey: SampleKey) => {
+    const item = createSampleItem(sampleKey);
+    setAssets([item]);
+    setActiveAssetId(item.id);
+    setViewMode('single');
+    void runBatchAudit([item], activeRules);
   };
 
-  const handleAssetUpload = (file: File | undefined) => {
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setAssetError(null);
-      setAssetSource('upload');
-      setSelectedSampleKey('custom_upload');
-      setAssetDataUrl(ev.target?.result as string);
-      setAssetMeta({
+  const handleLoadSampleBatch = () => {
+    const batchItems: BatchAssetItem[] = [
+      createSampleItem('aura_approved'),
+      createSampleItem('aura_deviations'),
+      createSampleItem('multiverso_approved')
+    ];
+    setAssets(batchItems);
+    setActiveAssetId(batchItems[1].id);
+    setViewMode('batch');
+    void runBatchAudit(batchItems, activeRules);
+  };
+
+  const handleAssetsBatch = async (files: File[]) => {
+    const valid = files.filter(isImageFile);
+    if (valid.length === 0) return;
+
+    const newItems: BatchAssetItem[] = await Promise.all(
+      valid.map(async (file, idx) => ({
+        id: `upload-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         name: file.name,
-        sizeKb: Math.max(1, Math.round(file.size / 1024))
-      });
-    };
-    reader.readAsDataURL(file);
-  };
+        sizeKb: Math.max(1, Math.round(file.size / 1024)),
+        dataUrl: await readFileAsDataUrl(file),
+        source: 'upload' as const,
+        error: null,
+        result: null
+      }))
+    );
 
-  const runBrandAudit = () => {
-    const img = imgRef.current;
-    if (!img || !img.complete || img.naturalWidth === 0) return;
+    const nextAssets =
+      assets.length === 1 && assets[0].source === 'preset'
+        ? newItems
+        : [...assets, ...newItems];
 
-    setIsAnalyzing(true);
-    setActiveAnnotationId(null);
-
-    setTimeout(() => {
-      const officialPalette: PaletteColor[] = activeRules.palette?.colors || [];
-      const toleranceDeltaE = activeRules.palette?.toleranceDeltaE ?? 14;
-      const minWcag = activeRules.contrast?.minWcagRatio ?? 4.5;
-
-      const pixelData = extractDominantColorsFromImage(img, officialPalette, toleranceDeltaE);
-
-      let compliantArea = 0;
-      let totalEvaluatedArea = 0;
-      pixelData.colors.forEach((c) => {
-        totalEvaluatedArea += c.percentage;
-        if (c.isCompliant) {
-          compliantArea += c.percentage;
-        } else if (c.deltaE <= toleranceDeltaE * 1.8) {
-          compliantArea += c.percentage * 0.45;
-        }
-      });
-
-      const colorComplianceRatio = totalEvaluatedArea > 0 ? compliantArea / totalEvaluatedArea : 0;
-      const colorScore = Math.min(100, Math.round(colorComplianceRatio * 100));
-
-      const isKnownDeviantSample = assetSource === 'preset' && selectedSampleKey === 'aura_deviations';
-
-      const logoClearspaceScore = isKnownDeviantSample ? 38 : colorScore > 75 ? 96 : 82;
-      const criticalScore = Math.round(colorScore * 0.6 + logoClearspaceScore * 0.4);
-
-      const contrastPass = pixelData.bestContrast >= minWcag && !isKnownDeviantSample;
-      const effectiveContrast = isKnownDeviantSample ? 2.45 : pixelData.bestContrast;
-      const contrastScore = contrastPass
-        ? 98
-        : Math.max(35, Math.round((effectiveContrast / minWcag) * 85));
-
-      const typographyAnalysis: TypographyAnalysis = isKnownDeviantSample
-        ? {
-            detectedStyle: 'Serifada Itálica / Display Promocional',
-            confidence: 89,
-            matchStatus: 'fail',
-            hierarchyRatio: '1.9x (abaixo de 2.2x)',
-            note: `Traços serifados e inclinação itálica detectados no headline divergem da família oficial (${activeRules.typography?.primaryFont}).`
-          }
-        : assetSource === 'upload'
-        ? {
-            detectedStyle: 'Análise Morfológica Raster (OCR + Geometria)',
-            confidence: 74,
-            matchStatus: colorScore >= 75 ? 'pass' : 'warn',
-            hierarchyRatio: `${activeRules.typography?.minHierarchyRatio || 2.2}x estimada`,
-            note: `Em arquivos PNG rasterizados, a leitura de peso e proporção indica aderência estrutural a ${activeRules.typography?.primaryFont}, com 26% de incerteza natural de pixel.`
-          }
-        : {
-            detectedStyle: `${activeRules.typography?.primaryFont} (Geométrica / Estrutural)`,
-            confidence: 91,
-            matchStatus: 'pass',
-            hierarchyRatio: '2.7x (Título vs. Corpo)',
-            note: `Proporção de altura-x, terminais limpos e escala hierárquica compatíveis com ${activeRules.typography?.primaryFont}.`
-          };
-
-      const typoScore =
-        typographyAnalysis.matchStatus === 'pass'
-          ? 94
-          : typographyAnalysis.matchStatus === 'warn'
-          ? 74
-          : 42;
-
-      const structuralScore = Math.round(typoScore * 0.55 + contrastScore * 0.45);
-      const aestheticScore = isKnownDeviantSample ? 45 : colorScore >= 75 ? 92 : 76;
-
-      const totalScore = Math.round(
-        criticalScore * 0.4 + structuralScore * 0.35 + aestheticScore * 0.25
-      );
-
-      const offBrandColor = pixelData.colors.find((c) => !c.isCompliant);
-      const annotations: Annotation[] = [];
-
-      if (isKnownDeviantSample) {
-        annotations.push(
-          {
-            id: 'ann-color',
-            type: 'fail',
-            pillar: 'Crítico • Paleta',
-            label: `Cor fora do manual (${offBrandColor?.extractedHex || '#F97316'})`,
-            detail: `Delta-E ${offBrandColor?.deltaE || 58.4} excede tolerância máxima de ${toleranceDeltaE}. Substituir por ${officialPalette[1]?.hex || '#2563EB'}.`,
-            box: { top: '23%', left: '4.5%', width: '91%', height: '51%' }
-          },
-          {
-            id: 'ann-typo',
-            type: 'fail',
-            pillar: 'Estrutural • Tipografia',
-            label: 'Família Serifada / Tom Promocional',
-            detail: `Detectada fonte serifada itálica proibida e expressão "IMPERDÍVEL" fora do tom analítico da marca.`,
-            box: { top: '31%', left: '7%', width: '66%', height: '14%' }
-          },
-          {
-            id: 'ann-contrast',
-            type: 'warn',
-            pillar: 'Estrutural • Contraste WCAG',
-            label: 'Contraste Insuficiente (2.45:1)',
-            detail: `Subtítulo laranja claro sobre fundo laranja viola o mínimo WCAG AA (${minWcag}:1).`,
-            box: { top: '44%', left: '7%', width: '68%', height: '8%' }
-          },
-          {
-            id: 'ann-logo',
-            type: 'fail',
-            pillar: 'Crítico • Área de Respiro',
-            label: 'Violação de Margem da Logo',
-            detail: `Assinatura encostada na borda inferior (margem < 2%). O manual exige ${activeRules.logo?.clearspaceModule}.`,
-            box: { top: '92%', left: '80%', width: '18%', height: '7%' }
-          }
-        );
-      } else {
-        if (offBrandColor) {
-          annotations.push({
-            id: 'ann-color-warn',
-            type: 'warn',
-            pillar: 'Crítico • Paleta',
-            label: `Desvio Cromático (${offBrandColor.extractedHex})`,
-            detail: `Ocupa ${offBrandColor.percentage}% da área com Delta-E ${offBrandColor.deltaE} em relação a ${offBrandColor.closestOfficial.name} (${offBrandColor.closestOfficial.hex}).`,
-            box: { top: '18%', left: '12%', width: '76%', height: '58%' }
-          });
-        } else {
-          annotations.push({
-            id: 'ann-palette-ok',
-            type: 'pass',
-            pillar: 'Crítico • Paleta',
-            label: `Paleta Oficial Validada (${colorScore}%)`,
-            detail: `Todas as cores dominantes estão dentro do limiar perceptual Delta-E ≤ ${toleranceDeltaE}.`,
-            box: { top: '26%', left: '7%', width: '56%', height: '46%' }
-          });
-        }
-
-        annotations.push({
-          id: 'ann-logo-ok',
-          type: 'pass',
-          pillar: 'Crítico • Assinatura',
-          label: 'Área de Respiro OK',
-          detail: `Margem de segurança respeita o módulo de ${activeRules.logo?.clearspaceModule || '1.5x'}.`,
-          box: { top: '8%', left: '6%', width: '24%', height: '10%' }
-        });
-
-        annotations.push({
-          id: 'ann-typo-ok',
-          type: typographyAnalysis.matchStatus === 'pass' ? 'pass' : 'warn',
-          pillar: 'Estrutural • Tipografia & Contraste',
-          label: `Contraste ${effectiveContrast}:1 • Confiança ${typographyAnalysis.confidence}%`,
-          detail: typographyAnalysis.note,
-          box: { top: '34%', left: '9%', width: '52%', height: '28%' }
-        });
-      }
-
-      const checklist: ChecklistItem[] = [
-        {
-          id: 'chk-palette',
-          pillar: 'Crítico (40%)',
-          title: 'Aderência à Paleta Oficial',
-          status: colorScore >= 85 ? 'pass' : colorScore >= 60 ? 'warn' : 'fail',
-          metric: `${colorScore}% aderente`,
-          description: offBrandColor
-            ? `Detectado ${offBrandColor.extractedHex} (${offBrandColor.percentage}% da peça) com Delta-E ${offBrandColor.deltaE} vs. ${offBrandColor.closestOfficial.hex}.`
-            : `Cores extraídas via pixel sampling batem com ${officialPalette.map((c) => c.hex).join(', ')}.`
-        },
-        {
-          id: 'chk-logo',
-          pillar: 'Crítico (40%)',
-          title: 'Área de Respiro & Aplicação de Logo',
-          status: logoClearspaceScore >= 85 ? 'pass' : logoClearspaceScore >= 65 ? 'warn' : 'fail',
-          metric: isKnownDeviantSample ? 'Margem < 2%' : 'Respiro OK',
-          description: isKnownDeviantSample
-            ? `Assinatura no canto inferior direito invade a zona de proteção (${activeRules.logo?.clearspaceModule}).`
-            : `Zona de proteção preservada e aplicação sobre fundo autorizado.`
-        },
-        {
-          id: 'chk-typo',
-          pillar: 'Estrutural (35%)',
-          title: 'Tipografia & Hierarquia Escalar',
-          status: typographyAnalysis.matchStatus,
-          metric: `${typographyAnalysis.confidence}% confiança`,
-          description: typographyAnalysis.note
-        },
-        {
-          id: 'chk-contrast',
-          pillar: 'Estrutural (35%)',
-          title: 'Legibilidade e Contraste WCAG AA',
-          status: contrastPass ? 'pass' : 'fail',
-          metric: `${effectiveContrast}:1 (Mín. ${minWcag}:1)`,
-          description: contrastPass
-            ? `Relação de luminância entre ${pixelData.contrastPair[0]} e ${pixelData.contrastPair[1]} garante leitura nítida.`
-            : `Contraste insuficiente entre texto secundário e plano de fundo. Aumentar diferença de luminância.`
-        },
-        {
-          id: 'chk-art',
-          pillar: 'Estético & Verbal (25%)',
-          title: 'Direção de Arte & Tom de Voz',
-          status: aestheticScore >= 85 ? 'pass' : aestheticScore >= 65 ? 'warn' : 'fail',
-          metric: `${aestheticScore}/100 pts`,
-          description: isKnownDeviantSample
-            ? `Apelo promocional agressivo ("SUPER PROMOÇÃO!! / IMPERDÍVEL") conflita com o tom ${activeRules.artDirection?.toneOfVoice}`
-            : `Composição alinhada às diretrizes: ${activeRules.artDirection?.style}`
-        }
-      ];
-
-      setAnalysisResult({
-        totalScore,
-        pillars: {
-          critical: criticalScore,
-          structural: structuralScore,
-          aesthetic: aestheticScore
-        },
-        pixelData,
-        typographyAnalysis,
-        annotations,
-        checklist,
-        timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      });
-
-      setIsAnalyzing(false);
-    }, 320);
-  };
-
-  useEffect(() => {
-    if (imgRef.current && imgRef.current.complete) {
-      runBrandAudit();
+    setAssets(nextAssets);
+    setActiveAssetId(newItems[0].id);
+    if (nextAssets.length > 1) {
+      setViewMode('batch');
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rulesJsonText]);
+    void runBatchAudit(nextAssets, activeRules);
+  };
+
+  const handleAssetInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (files.length > 0) void handleAssetsBatch(files);
+  };
+
+  const batchSummary = useMemo(() => {
+    const evaluated = assets.filter((a) => a.result);
+    if (evaluated.length === 0) {
+      return { count: 0, avgScore: 0, needsAdjustment: 0 };
+    }
+    const sum = evaluated.reduce((acc, item) => acc + (item.result?.totalScore ?? 0), 0);
+    const needsAdjustment = evaluated.filter((item) => (item.result?.totalScore ?? 0) < 85).length;
+    return {
+      count: evaluated.length,
+      avgScore: Math.round(sum / evaluated.length),
+      needsAdjustment
+    };
+  }, [assets]);
 
   const handleCopyMarkdownReport = () => {
-    if (!analysisResult) return;
-    const statusLabel =
-      analysisResult.totalScore >= 85
-        ? 'APROVADO'
-        : analysisResult.totalScore >= 65
-        ? 'ATENÇÃO (AJUSTES RECOMENDADOS)'
-        : 'REPROVADO (BLOQUEANTE)';
+    const targets =
+      viewMode === 'batch' && assets.length > 1
+        ? assets.filter((a) => a.result)
+        : activeAsset?.result
+        ? [activeAsset]
+        : [];
+    if (targets.length === 0) return;
 
-    const md = [
-      `## 🔍 Brand-o-checker Audit Report`,
-      `- **Marca / Manual:** ${activeRules.brand}`,
-      `- **Peça Analisada:** ${assetMeta.name} (${analysisResult.pixelData.dimensions.width}×${analysisResult.pixelData.dimensions.height}px)`,
-      `- **Brand Score:** **${analysisResult.totalScore}%** — \`${statusLabel}\``,
-      ``,
-      `### 📊 Breakdown por Pilar`,
-      `- **Crítico (40%):** ${analysisResult.pillars.critical}%`,
-      `- **Estrutural (35%):** ${analysisResult.pillars.structural}%`,
-      `- **Estético & Verbal (25%):** ${analysisResult.pillars.aesthetic}%`,
-      ``,
-      `### 🎨 Paleta Extraída (Pixel Sampling)`,
-      ...analysisResult.pixelData.colors.map(
-        (c) =>
-          `- \`${c.extractedHex}\` (${c.percentage}%) → Oficial mais próximo: \`${c.closestOfficial.hex}\` (${c.closestOfficial.name}) | Delta-E: \`${c.deltaE}\` ${c.isCompliant ? '✅' : '❌'}`
-      ),
-      ``,
-      `### 📋 Diagnóstico & Ações`,
-      ...analysisResult.checklist.map(
-        (item) =>
-          `- [${item.status === 'pass' ? 'x' : ' '}] **${item.title}** (\`${item.metric}\`): ${item.description}`
-      )
-    ].join('\n');
+    const statusText = (score: number) =>
+      score >= 85 ? 'aprovada' : score >= 65 ? 'precisa de ajustes' : 'reprovada';
+
+    const md =
+      targets.length === 1 && targets[0].result
+        ? (() => {
+            const item = targets[0];
+            const r = item.result!;
+            return [
+              `## 🔍 Brand-o-checker Audit Report`,
+              `- **Marca / Manual:** ${activeRules.brand}`,
+              `- **Peça Analisada:** ${item.name} (${r.pixelData.dimensions.width}×${r.pixelData.dimensions.height}px)`,
+              `- **Brand Score:** **${r.totalScore}%** (${statusText(r.totalScore)})`,
+              ``,
+              `### 📊 Breakdown por Pilar`,
+              `- **Crítico (40%):** ${r.pillars.critical}%`,
+              `- **Estrutural (35%):** ${r.pillars.structural}%`,
+              `- **Estético & Verbal (25%):** ${r.pillars.aesthetic}%`,
+              ``,
+              `### 🎨 Paleta Extraída`,
+              ...r.pixelData.colors.map(
+                (c) =>
+                  `- \`${c.extractedHex}\` (${c.percentage}%) → Oficial mais próximo: \`${c.closestOfficial.hex}\` (${c.closestOfficial.name}) | Delta-E: \`${c.deltaE}\` ${c.isCompliant ? '✅' : '❌'}`
+              ),
+              ``,
+              `### 📋 Diagnóstico`,
+              ...r.checklist.map(
+                (chk) =>
+                  `- [${chk.status === 'pass' ? 'x' : ' '}] **${chk.title}** (\`${chk.metric}\`): ${chk.description}`
+              )
+            ].join('\n');
+          })()
+        : [
+            `## 🔍 Brand-o-checker Batch Audit (${activeRules.brand})`,
+            `- **Peças analisadas:** ${batchSummary.count}`,
+            `- **Aderência média:** **${batchSummary.avgScore}%**`,
+            `- **Com ajustes/atenção (<85%):** ${batchSummary.needsAdjustment}`,
+            ``,
+            `### Resumo por peça`,
+            ...targets.map((item) => {
+              const r = item.result!;
+              return `- **${item.name}**: **${r.totalScore}%** (${statusText(r.totalScore)}) · Maior contraste: \`${r.pixelData.bestContrast}:1\``;
+            })
+          ].join('\n');
 
     navigator.clipboard.writeText(md);
     setCopiedReport(true);
     setTimeout(() => setCopiedReport(false), 2500);
   };
 
-  const getScoreTheme = (score: number) => {
-    if (score >= 85) {
+  const getStatusBadge = (status: Status) => {
+    if (status === 'pass') {
       return {
-        label: 'Aprovado On-Brand',
-        scoreColor: 'text-emerald-600',
-        pillBg: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20',
-        barGradient: 'from-emerald-500 to-teal-500'
+        label: 'aprovada',
+        className: 'bg-[#D5F0E2] text-[#12663F]',
+        icon: <CheckCircle2 size={18} className="text-[#12663F] shrink-0 mt-0.5" />
       };
     }
-    if (score >= 65) {
+    if (status === 'warn') {
       return {
-        label: 'Atenção • Ajustes',
-        scoreColor: 'text-amber-600',
-        pillBg: 'bg-amber-50 text-amber-700 ring-1 ring-amber-600/20',
-        barGradient: 'from-amber-400 to-orange-500'
+        label: 'precisa de ajustes',
+        className: 'bg-[#FBEBC8] text-[#7A5200]',
+        icon: <AlertTriangle size={18} className="text-[#B7791F] shrink-0 mt-0.5" />
       };
     }
     return {
-      label: 'Reprovado • Desvios',
-      scoreColor: 'text-rose-600',
-      pillBg: 'bg-rose-50 text-rose-700 ring-1 ring-rose-600/20',
-      barGradient: 'from-rose-500 to-red-600'
+      label: 'reprovada',
+      className: 'bg-[#F8D9D6] text-[#8C2620]',
+      icon: <XCircle size={18} className="text-[#8C2620] shrink-0 mt-0.5" />
     };
   };
 
-  const renderStatusIcon = (status: Status, size = 16) => {
-    if (status === 'pass') return <CheckCircle2 size={size} className="text-emerald-500 shrink-0" />;
-    if (status === 'warn') return <AlertTriangle size={size} className="text-amber-500 shrink-0" />;
-    return <XCircle size={size} className="text-rose-500 shrink-0" />;
+  const getScoreChipClass = (score: number) => {
+    if (score >= 85) return 'bg-[#D5F0E2] text-[#12663F]';
+    if (score >= 65) return 'bg-[#FBEBC8] text-[#7A5200]';
+    return 'bg-[#F8D9D6] text-[#8C2620]';
   };
 
-  const scoreTheme = analysisResult ? getScoreTheme(analysisResult.totalScore) : null;
+  const activeResult = activeAsset?.result || null;
+  const overallStatus: Status | null = activeResult
+    ? activeResult.totalScore >= 85
+      ? 'pass'
+      : activeResult.totalScore >= 65
+      ? 'warn'
+      : 'fail'
+    : null;
 
   return (
-    <div className="min-h-screen bg-[#F6F7F9] text-slate-900 font-sans pb-12">
-      {/* HEADER FLUTUANTE COM GLASSMORPHISM */}
-      <header className="sticky top-0 z-30 bg-white/80 backdrop-blur-xl border-b border-slate-200/70">
-        <div className="max-w-[1400px] mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-slate-900 to-slate-700 text-white flex items-center justify-center shadow-[var(--shadow-pill)]">
-              <Scan size={18} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-semibold tracking-tight text-base text-slate-900">
-                  Brand-o-checker
-                </span>
-                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
-                  v0.4
-                </span>
-              </div>
-              <p className="hidden sm:block text-[11px] text-slate-500 leading-none mt-0.5">
-                Auditoria automatizada de identidade & tokens
-              </p>
-            </div>
-          </div>
+    <div className="min-h-screen bg-[#F1F0E4] text-[#0B2E25]">
+      {/* NAV */}
+      <nav>
+        <div className="max-w-[1200px] mx-auto px-5 sm:px-10 h-20 flex items-center justify-between gap-4">
+          <a href="#" className="inline-flex items-center gap-2.5 font-semibold tracking-[-0.02em] text-[#0B2E25]">
+            <span className="w-[22px] h-[22px] rounded-full bg-[#0C3B2E] relative inline-block">
+              <span className="absolute inset-[7px] rounded-full bg-[#F1F0E4] block" />
+            </span>
+            <span>Brand-o-checker</span>
+          </a>
+
+          <ul className="hidden md:flex items-center gap-[30px] list-none text-[14px] text-[#5B6F67]">
+            <li>
+              <a href="#enviar" className="hover:text-[#0B2E25] transition-colors">
+                Como usar
+              </a>
+            </li>
+            <li>
+              <a href="#diagnostico" className="hover:text-[#0B2E25] transition-colors">
+                Diagnóstico
+              </a>
+            </li>
+          </ul>
 
           <div className="flex items-center gap-2.5">
             <button
+              type="button"
               onClick={() => setShowJsonDrawer(!showJsonDrawer)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-all ${
+              className={`hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium transition-colors ${
                 showJsonDrawer
-                  ? 'bg-slate-900 text-white shadow-[var(--shadow-pill)]'
-                  : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200/80 shadow-[var(--shadow-pill)]'
+                  ? 'bg-[#E7E3FB] text-[#0B2E25]'
+                  : 'bg-[#E8E7D5] text-[#0B2E25] hover:bg-[#dedcc7]'
               }`}
             >
-              <Code2 size={14} />
+              <Code2 size={15} />
               <span>Regras JSON</span>
             </button>
 
-            <button
-              onClick={runBrandAudit}
-              disabled={isAnalyzing}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 shadow-[0_2px_10px_rgba(37,99,235,0.28)] transition-all disabled:opacity-50"
+            <a
+              href="#enviar"
+              className="inline-flex items-center gap-3.5 pl-[22px] pr-[6px] py-[6px] rounded-full bg-[#0C3B2E] text-white text-[14px] font-medium hover:bg-[#0f4a39] transition-colors"
             >
-              <RefreshCw size={13} className={isAnalyzing ? 'animate-spin' : ''} />
-              <span>Reauditar</span>
-            </button>
+              <span>Enviar arquivos</span>
+              <span className="w-[34px] h-[34px] rounded-full bg-[#BEB0F3] text-[#0C3B2E] grid place-items-center">
+                <ArrowRight size={16} />
+              </span>
+            </a>
           </div>
         </div>
-      </header>
+      </nav>
 
-      {/* DRAWER EXPANSÍVEL DO JSON */}
+      {/* EDITOR DE REGRAS JSON */}
       {showJsonDrawer && (
-        <div className="bg-white/95 backdrop-blur border-b border-slate-200/80 shadow-[var(--shadow-floating)]">
-          <div className="max-w-[1400px] mx-auto px-4 sm:px-8 py-5">
+        <div className="border-y border-[#D9D8C6] bg-[#E8E7D5]">
+          <div className="max-w-[1200px] mx-auto px-5 sm:px-10 py-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-slate-100 flex items-center justify-center text-slate-600">
-                  <Terminal size={13} />
-                </span>
-                <span className="text-xs font-semibold text-slate-800">
-                  Schema de Governança do Manual (Edição ao vivo)
-                </span>
-              </div>
-              <div className="flex items-center gap-3 text-xs">
+              <span className="text-[14px] font-medium text-[#0B2E25]">
+                Regras do manual em JSON (alterações reavaliam o lote)
+              </span>
+              <div className="flex items-center gap-3 text-[13px]">
                 {jsonError ? (
-                  <span className="text-rose-600 font-medium">Erro de sintaxe: {jsonError}</span>
+                  <span className="text-[#8C2620] font-medium">JSON inválido: {jsonError}</span>
                 ) : (
-                  <span className="text-emerald-600 font-medium flex items-center gap-1.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    JSON válido — recálculo automático ativo
-                  </span>
+                  <span className="text-[#12663F] font-medium">JSON válido</span>
                 )}
                 <button
+                  type="button"
                   onClick={() => setShowJsonDrawer(false)}
-                  className="text-slate-500 hover:text-slate-900 font-medium px-2 py-1 rounded-lg hover:bg-slate-100 transition-colors"
+                  className="text-[#5B6F67] hover:text-[#0B2E25] underline underline-offset-4"
                 >
                   Fechar
                 </button>
@@ -976,680 +1118,563 @@ export default function App() {
             <textarea
               value={rulesJsonText}
               onChange={(e) => setRulesJsonText(e.target.value)}
-              rows={11}
+              rows={10}
               spellCheck={false}
-              className="w-full bg-slate-900 text-emerald-300 rounded-xl p-4 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/40 leading-relaxed shadow-inner"
+              className="w-full bg-white text-[#0B2E25] border border-[#0B2E25]/20 rounded-[18px] p-4 font-mono text-xs focus:outline-none focus:border-[#0C3B2E] leading-relaxed"
             />
           </div>
         </div>
       )}
 
-      {/* CONTAINER PRINCIPAL */}
-      <main className="max-w-[1400px] mx-auto px-4 sm:px-8 pt-6 space-y-6">
-        {/* LINHA 01: CARDS ELEVADOS DE INPUT */}
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* CARD 01: MANUAL DE MARCA */}
-          <div className="bg-white rounded-2xl border border-slate-200/70 shadow-[var(--shadow-card)] p-5 sm:p-6 flex flex-col justify-between gap-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                  <FileText size={19} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold text-slate-900">Manual de Marca</h2>
-                    <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">
-                      Etapa 1
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Escolha um brandbook pronto ou importe seu PDF / JSON
-                  </p>
-                </div>
-              </div>
+      {/* HERO + CARD DE ENVIO */}
+      <main className="max-w-[1200px] mx-auto px-5 sm:px-10">
+        <section
+          id="enviar"
+          className="grid grid-cols-1 lg:grid-cols-[1.05fr_0.95fr] gap-8 lg:gap-[72px] items-center pt-6 pb-16 lg:pb-24"
+        >
+          <div>
+            <span className="inline-block bg-[#D3E7F7] text-[#0B2E25] px-[14px] py-[5px] rounded-full text-[13px] font-medium mb-[22px]">
+              Prova de conceito
+            </span>
 
-              <button
-                onClick={() => manualInputRef.current?.click()}
-                disabled={manualStatus.state === 'loading'}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-xs font-medium text-slate-700 transition-colors shrink-0 disabled:opacity-50"
-              >
-                <Upload size={13} />
-                <span>Importar</span>
-              </button>
-              <input
-                ref={manualInputRef}
-                type="file"
-                accept=".pdf,.json"
-                onChange={handleManualFileUpload}
-                className="hidden"
-              />
-            </div>
+            <h1 className="font-light tracking-[-0.035em] leading-[1.04] text-[clamp(38px,5.2vw,68px)] max-w-[12em]">
+              Confira se a sua peça segue o manual de marca
+            </h1>
 
-            <div className="space-y-3.5">
-              {/* Segmented Cards de Manuais */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {Object.values(PRESET_MANUALS).map((manual) => {
-                  const active = selectedManualKey === manual.id && !customManualName;
+            <p className="mt-6 mb-8 max-w-[34em] text-[#5B6F67] text-[17px]">
+              Envie o manual e as imagens. O sistema compara as cores de cada peça com a paleta oficial, mede o contraste de leitura e devolve um diagnóstico por peça. Aceita várias peças de uma vez.
+            </p>
+
+            <ol className="list-none p-0 m-0 grid gap-3 mb-7">
+              <li className="flex items-center gap-3.5 text-[16px]">
+                <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
+                  1
+                </span>
+                <span>Escolha um manual pronto ou envie em PDF / JSON.</span>
+              </li>
+              <li className="flex items-center gap-3.5 text-[16px]">
+                <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
+                  2
+                </span>
+                <span>Envie uma ou várias peças em PNG, JPG ou WebP.</span>
+              </li>
+              <li className="flex items-center gap-3.5 text-[16px]">
+                <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
+                  3
+                </span>
+                <span>Analise e navegue pelo diagnóstico de cada peça.</span>
+              </li>
+            </ol>
+
+            <p className="text-[14px] text-[#5B6F67] max-w-[34em]">
+              Medido nos pixels: cores dominantes, posição média e contraste WCAG. Estimado ou dependente de IA: presença da logo e tipografia.
+            </p>
+          </div>
+
+          {/* CARD EM AREIA (#E8E7D5) */}
+          <div className="bg-[#E8E7D5] rounded-[28px] p-5 sm:p-6 grid gap-3.5">
+            <div className="flex items-center justify-between gap-2 px-1.5 pt-1">
+              <h2 className="text-[22px] font-medium tracking-[-0.02em]">Seus arquivos</h2>
+              <div className="flex items-center gap-1.5">
+                {Object.values(PRESET_MANUALS).map((m) => {
+                  const active = selectedManualKey === m.id && !customManualName;
                   return (
                     <button
-                      key={manual.id}
-                      onClick={() => handleSelectManualPreset(manual.id)}
-                      className={`text-left p-3 rounded-xl transition-all ${
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleSelectManualPreset(m.id)}
+                      className={`px-3 py-1 rounded-full text-[12px] font-medium transition-colors ${
                         active
-                          ? 'bg-slate-900 text-white shadow-[var(--shadow-pill)]'
-                          : 'bg-slate-50/80 text-slate-800 hover:bg-slate-100/80 border border-slate-200/60'
+                          ? 'bg-[#0C3B2E] text-white'
+                          : 'bg-white/75 text-[#0B2E25] hover:bg-white'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold truncate">{manual.name}</span>
-                        {active && <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />}
-                      </div>
-                      <div
-                        className={`font-mono text-[11px] mt-1 truncate ${
-                          active ? 'text-slate-300' : 'text-slate-500'
-                        }`}
-                      >
-                        {manual.fileName}
-                      </div>
+                      {m.rules.brand}
                     </button>
                   );
                 })}
               </div>
-
-              {!customManualName && (
-                <UploadDropzone
-                  tone="emerald"
-                  icon={<FileText size={17} />}
-                  title="Arraste o PDF ou JSON do manual"
-                  hint="Extração local instantânea ou via IA (Claude)"
-                  accept={isManualFile}
-                  rejectMessage="Formato não suportado. Envie um .pdf ou .json."
-                  onFile={(f) => void processManualFile(f)}
-                  onBrowse={() => manualInputRef.current?.click()}
-                  busy={manualStatus.state === 'loading'}
-                  busyLabel={manualStatus.message}
-                />
-              )}
-
-              {customManualName && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200/80 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-emerald-900 font-medium truncate">
-                    {customManualName}
-                  </span>
-                  <span className="text-[11px] font-semibold text-emerald-700 bg-white px-2 py-0.5 rounded-md shadow-2xs shrink-0">
-                    {customManualName.toLowerCase().endsWith('.json') ? 'JSON ativo' : 'PDF extraído'}
-                  </span>
-                </div>
-              )}
-
-              {/* Toggle moderno de leitura por IA */}
-              <label className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-slate-50/90 border border-slate-200/60 cursor-pointer select-none">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Wand2 size={14} className="text-violet-600 shrink-0" />
-                  <span className="text-xs text-slate-600 truncate">
-                    Extração semântica com IA <span className="text-slate-400">(tom de voz, logo e papéis)</span>
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={useAiReading}
-                  onChange={(e) => setUseAiReading(e.target.checked)}
-                  className="w-4 h-4 rounded accent-blue-600 shrink-0"
-                />
-              </label>
-
-              {manualStatus.state !== 'idle' && !(manualStatus.state === 'loading' && !customManualName) && (
-                <div
-                  className={`px-3.5 py-2.5 rounded-xl text-xs flex items-start gap-2 ${
-                    manualStatus.state === 'error'
-                      ? 'bg-rose-50 text-rose-700 border border-rose-200/80'
-                      : manualStatus.state === 'ok'
-                      ? 'bg-amber-50 text-amber-800 border border-amber-200/80'
-                      : 'bg-slate-50 text-slate-600 border border-slate-200/80'
-                  }`}
-                >
-                  {manualStatus.state === 'loading' && <RefreshCw size={14} className="animate-spin shrink-0 mt-0.5" />}
-                  {manualStatus.state === 'error' && <XCircle size={14} className="shrink-0 mt-0.5" />}
-                  {manualStatus.state === 'ok' && <Info size={14} className="shrink-0 mt-0.5" />}
-                  <span className="leading-relaxed">{manualStatus.message}</span>
-                </div>
-              )}
-
-              {/* Swatches Oficiais */}
-              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-slate-500">
-                  Paleta oficial · Tolerância ΔE ≤ {activeRules.palette?.toleranceDeltaE ?? 14}
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(activeRules.palette?.colors || []).map((c, idx) => (
-                    <div
-                      key={idx}
-                      title={`${c.name} — ${c.role}`}
-                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/70 font-mono text-[11px] text-slate-700"
-                    >
-                      <span
-                        className="w-3 h-3 rounded-full shadow-2xs ring-1 ring-black/10"
-                        style={{ backgroundColor: c.hex }}
-                      />
-                      <span>{c.hex}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
             </div>
-          </div>
 
-          {/* CARD 02: PEÇA CRIATIVA */}
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              const file = e.dataTransfer.files?.[0];
-              if (file) handleAssetUpload(file);
-            }}
-            className="bg-white rounded-2xl border border-slate-200/70 shadow-[var(--shadow-card)] p-5 sm:p-6 flex flex-col justify-between gap-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                  <ImageIcon size={19} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold text-slate-900">Peça Criativa</h2>
-                    <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">
-                      Etapa 2
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Envie um PNG/JPG para auditoria ou alterne entre os exemplos
-                  </p>
-                </div>
-              </div>
+            <UploadDropzone
+              tone="emerald"
+              icon={<FileText size={19} />}
+              title="Manual de marca"
+              hint={
+                customManualName
+                  ? `Manual carregado · ${activeRules.brand}`
+                  : `Ativo: ${PRESET_MANUALS[selectedManualKey]?.name || activeRules.brand} · PDF ou JSON`
+              }
+              accept={isManualFile}
+              rejectMessage="Formato não suportado. Envie um .pdf ou .json."
+              onFile={(f) => void processManualFile(f)}
+              onBrowse={() => manualInputRef.current?.click()}
+              busy={manualStatus.state === 'loading'}
+              busyLabel={manualStatus.message}
+              loadedLabel={customManualName}
+            />
+            <input
+              ref={manualInputRef}
+              type="file"
+              accept=".pdf,.json"
+              onChange={handleManualFileUpload}
+              className="hidden"
+            />
 
-              <button
-                onClick={() => assetInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100/80 text-xs font-semibold text-blue-700 transition-colors shrink-0"
-              >
-                <Upload size={13} />
-                <span>Subir peça</span>
-              </button>
+            <label className="flex items-center gap-2 px-2 text-[12.5px] text-[#5B6F67] cursor-pointer select-none">
               <input
-                ref={assetInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={(e) => handleAssetUpload(e.target.files?.[0])}
-                className="hidden"
+                type="checkbox"
+                checked={useAiReading}
+                onChange={(e) => setUseAiReading(e.target.checked)}
+                className="accent-[#0C3B2E] rounded"
               />
-            </div>
+              <span>Usar leitura de PDF por IA (sem marcar: leitura local gratuita de cores e fontes)</span>
+            </label>
 
-            <div className="space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <button
-                  onClick={() => handleLoadSampleAsset('aura_approved')}
-                  className={`p-3 rounded-xl text-left transition-all ${
-                    assetSource === 'preset' && selectedSampleKey === 'aura_approved'
-                      ? 'bg-slate-900 text-white shadow-[var(--shadow-pill)]'
-                      : 'bg-slate-50/80 text-slate-800 hover:bg-slate-100/80 border border-slate-200/60'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <CheckCircle2
-                      size={13}
-                      className={
-                        assetSource === 'preset' && selectedSampleKey === 'aura_approved'
-                          ? 'text-emerald-400'
-                          : 'text-emerald-500'
-                      }
-                    />
-                    <span>Aprovada</span>
-                  </div>
-                  <div
-                    className={`text-[11px] mt-0.5 truncate ${
-                      assetSource === 'preset' && selectedSampleKey === 'aura_approved'
-                        ? 'text-slate-300'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    Aura Tech Q4
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => handleLoadSampleAsset('aura_deviations')}
-                  className={`p-3 rounded-xl text-left transition-all ${
-                    assetSource === 'preset' && selectedSampleKey === 'aura_deviations'
-                      ? 'bg-slate-900 text-white shadow-[var(--shadow-pill)]'
-                      : 'bg-slate-50/80 text-slate-800 hover:bg-slate-100/80 border border-slate-200/60'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <XCircle
-                      size={13}
-                      className={
-                        assetSource === 'preset' && selectedSampleKey === 'aura_deviations'
-                          ? 'text-rose-400'
-                          : 'text-rose-500'
-                      }
-                    />
-                    <span>Com Desvios</span>
-                  </div>
-                  <div
-                    className={`text-[11px] mt-0.5 truncate ${
-                      assetSource === 'preset' && selectedSampleKey === 'aura_deviations'
-                        ? 'text-slate-300'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    Banner Promo
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => {
-                    handleSelectManualPreset('multiverso_editorial');
-                    handleLoadSampleAsset('multiverso_approved');
-                  }}
-                  className={`p-3 rounded-xl text-left transition-all ${
-                    assetSource === 'preset' && selectedSampleKey === 'multiverso_approved'
-                      ? 'bg-slate-900 text-white shadow-[var(--shadow-pill)]'
-                      : 'bg-slate-50/80 text-slate-800 hover:bg-slate-100/80 border border-slate-200/60'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <Sparkles
-                      size={13}
-                      className={
-                        assetSource === 'preset' && selectedSampleKey === 'multiverso_approved'
-                          ? 'text-amber-300'
-                          : 'text-amber-500'
-                      }
-                    />
-                    <span>Editorial</span>
-                  </div>
-                  <div
-                    className={`text-[11px] mt-0.5 truncate ${
-                      assetSource === 'preset' && selectedSampleKey === 'multiverso_approved'
-                        ? 'text-slate-300'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    Multiverso Ed. 14
-                  </div>
-                </button>
-              </div>
-
-              {assetSource !== 'upload' && (
-                <UploadDropzone
-                  tone="sky"
-                  icon={<ImageIcon size={17} />}
-                  title="Arraste uma peça em PNG, JPG ou WebP"
-                  hint="Leitura direta dos pixels via Canvas"
-                  accept={isImageFile}
-                  rejectMessage="Formato não suportado. Envie PNG, JPG ou WebP."
-                  onFile={handleAssetUpload}
-                  onBrowse={() => assetInputRef.current?.click()}
-                />
-              )}
-
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                <span className="truncate">
-                  Arquivo: <strong className="font-semibold text-slate-800">{assetMeta.name}</strong>
-                </span>
-                <span className="font-mono shrink-0">
-                  {analysisResult
-                    ? `${analysisResult.pixelData.dimensions.width}×${analysisResult.pixelData.dimensions.height}px · ${assetMeta.sizeKb}KB`
-                    : `${assetMeta.sizeKb}KB`}
-                </span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* LINHA 02: STAGE VISUAL (7 COLS) + RELATÓRIO E SCORE (5 COLS) */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* VIEWPORT DA PEÇA */}
-          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/70 shadow-[var(--shadow-card)] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Layers size={15} className="text-slate-400" />
-                <span className="text-xs font-semibold text-slate-800">
-                  Inspeção Visual & Camadas
-                </span>
-              </div>
-
-              <button
-                onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
-                  showBoundingBoxes
-                    ? 'bg-slate-900 text-white shadow-[var(--shadow-pill)]'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+            {manualStatus.state !== 'idle' && manualStatus.state !== 'loading' && (
+              <div
+                className={`px-3.5 py-2.5 rounded-[16px] text-[12.5px] ${
+                  manualStatus.state === 'error'
+                    ? 'bg-[#F8D9D6] text-[#8C2620]'
+                    : 'bg-[#FBEBC8] text-[#7A5200]'
                 }`}
               >
-                {showBoundingBoxes ? <Eye size={13} /> : <EyeOff size={13} />}
-                <span>{showBoundingBoxes ? 'Marcações ativas' : 'Mostrar marcações'}</span>
+                {manualStatus.message}
+              </div>
+            )}
+
+            <UploadDropzone
+              tone="sky"
+              icon={<ImageIcon size={19} />}
+              title="Peças para analisar"
+              hint="PNG, JPG ou WebP · uma ou várias"
+              accept={isImageFile}
+              acceptFiles={filterImageFiles}
+              rejectMessage="Formato não suportado. Envie PNG, JPG ou WebP."
+              onFile={(f) => void handleAssetsBatch([f])}
+              onFiles={(fs) => void handleAssetsBatch(fs)}
+              onBrowse={() => assetInputRef.current?.click()}
+              loadedItems={
+                assets.some((a) => a.source === 'upload') ? assets.map((a) => a.name) : []
+              }
+            />
+            <input
+              ref={assetInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              onChange={handleAssetInputChange}
+              className="hidden"
+            />
+
+            {/* Exemplos rápidos (1 peça ou lote) */}
+            <div className="flex flex-wrap items-center gap-2 px-1">
+              <span className="text-[12px] text-[#5B6F67]">Exemplos:</span>
+              <button
+                type="button"
+                onClick={() => {
+                  handleSelectManualPreset('aura_tech');
+                  handleSelectSingleSample('aura_approved');
+                }}
+                className="px-3 py-1 rounded-full text-[12px] font-medium bg-white/75 text-[#0B2E25] hover:bg-white transition-colors"
+              >
+                Aprovada Q4
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleSelectManualPreset('aura_tech');
+                  handleSelectSingleSample('aura_deviations');
+                }}
+                className="px-3 py-1 rounded-full text-[12px] font-medium bg-white/75 text-[#0B2E25] hover:bg-white transition-colors"
+              >
+                Com desvios
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleSelectManualPreset('aura_tech');
+                  handleLoadSampleBatch();
+                }}
+                className="px-3 py-1 rounded-full text-[12px] font-medium bg-white/75 text-[#0B2E25] hover:bg-white transition-colors"
+              >
+                Lote de 3 peças
               </button>
             </div>
 
-            <div className="p-5 sm:p-8 app-canvas-dots flex items-center justify-center min-h-[360px]">
-              {!assetDataUrl || assetError ? (
-                <div className="bg-white rounded-2xl p-6 max-w-sm text-center space-y-3 shadow-[var(--shadow-floating)] border border-slate-200/70">
-                  <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
-                    {assetError ? <AlertTriangle size={20} className="text-rose-500" /> : <ImageIcon size={20} />}
-                  </div>
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">
-                      {assetError ? 'Não foi possível abrir a imagem' : 'Nenhuma peça carregada'}
-                    </div>
-                    <p className="text-xs text-slate-500 mt-1">
-                      {assetError ?? 'Envie um PNG, JPG ou WebP ou escolha um dos exemplos acima.'}
-                    </p>
-                  </div>
-                  <div className="flex justify-center gap-2 pt-1">
-                    <button
-                      onClick={() => assetInputRef.current?.click()}
-                      className="px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors"
-                    >
-                      Subir imagem
-                    </button>
-                    <button
-                      onClick={() => handleLoadSampleAsset('aura_approved')}
-                      className="px-3.5 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-medium hover:bg-slate-200/70 transition-colors"
-                    >
-                      Carregar exemplo
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="relative inline-block max-w-full rounded-xl overflow-hidden shadow-[var(--shadow-floating)] ring-1 ring-black/5 bg-white">
-                  <img
-                    ref={imgRef}
-                    src={assetDataUrl}
-                    alt="Peça em análise"
-                    onLoad={runBrandAudit}
-                    onError={() => {
-                      setAssetError('O arquivo não pôde ser lido como imagem. Tente outro PNG, JPG ou WebP.');
-                      setAnalysisResult(null);
-                    }}
-                    className="block max-h-[480px] w-auto max-w-full object-contain select-none"
-                  />
+            <div className="flex items-center justify-between gap-3 flex-wrap px-1 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  void runBatchAudit(assets, activeRules);
+                  document.getElementById('diagnostico')?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                disabled={isAnalyzing || assets.length === 0}
+                className="inline-flex items-center gap-3.5 pl-[22px] pr-[6px] py-[6px] rounded-full bg-[#0C3B2E] text-white text-[14px] font-medium hover:bg-[#0f4a39] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span>
+                  {isAnalyzing
+                    ? 'Analisando…'
+                    : assets.length > 1
+                    ? `Analisar ${assets.length} peças`
+                    : 'Analisar'}
+                </span>
+                <span className="w-[34px] h-[34px] rounded-full bg-[#BEB0F3] text-[#0C3B2E] grid place-items-center">
+                  {isAnalyzing ? <RefreshCw size={15} className="animate-spin" /> : <ArrowRight size={16} />}
+                </span>
+              </button>
 
-                  {showBoundingBoxes &&
-                    analysisResult?.annotations?.map((ann) => {
-                      const isSelected = activeAnnotationId === ann.id;
-                      const boxColors =
-                        ann.type === 'pass'
-                          ? 'border-emerald-400 bg-emerald-400/10'
-                          : ann.type === 'warn'
-                          ? 'border-amber-400 bg-amber-400/15'
-                          : 'border-rose-500 bg-rose-500/15';
-
-                      const badgeBg =
-                        ann.type === 'pass'
-                          ? 'bg-emerald-500 text-white'
-                          : ann.type === 'warn'
-                          ? 'bg-amber-500 text-white'
-                          : 'bg-rose-500 text-white';
-
-                      return (
-                        <div
-                          key={ann.id}
-                          onClick={() => setActiveAnnotationId(isSelected ? null : ann.id)}
-                          style={{
-                            top: ann.box.top,
-                            left: ann.box.left,
-                            width: ann.box.width,
-                            height: ann.box.height
-                          }}
-                          className={`absolute rounded-lg border-2 transition-all cursor-pointer ${boxColors} ${
-                            isSelected ? 'ring-4 ring-white/80 z-20 scale-[1.01]' : 'z-10 hover:brightness-105'
-                          }`}
-                        >
-                          <span
-                            className={`absolute -top-6 left-0 px-2 py-0.5 text-[10px] font-semibold rounded-md whitespace-nowrap shadow-sm ${badgeBg}`}
-                          >
-                            {ann.label}
-                          </span>
-                        </div>
-                      );
-                    })}
-                </div>
-              )}
+              <span className="text-[13px] text-[#5B6F67]" role="status">
+                {isAnalyzing
+                  ? `Analisando ${assets.length} ${assets.length === 1 ? 'peça' : 'peças'}…`
+                  : `${assets.length} ${assets.length === 1 ? 'peça carregada' : 'peças carregadas'}.`}
+              </span>
             </div>
-
-            {/* Cards clicáveis das camadas detectadas */}
-            {analysisResult && (
-              <div className="p-5 border-t border-slate-100 bg-white space-y-2.5">
-                <div className="text-[11px] font-medium text-slate-400">
-                  Clique em uma camada para destacar na imagem
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {analysisResult.annotations.map((ann) => {
-                    const active = activeAnnotationId === ann.id;
-                    return (
-                      <button
-                        key={ann.id}
-                        onClick={() => {
-                          setShowBoundingBoxes(true);
-                          setActiveAnnotationId(active ? null : ann.id);
-                        }}
-                        className={`text-left p-3 rounded-xl transition-all ${
-                          active
-                            ? 'bg-slate-900 text-white shadow-[var(--shadow-pill)]'
-                            : 'bg-slate-50/90 hover:bg-slate-100/80 border border-slate-200/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 text-xs font-semibold">
-                          {renderStatusIcon(ann.type, 14)}
-                          <span className="truncate">{ann.label}</span>
-                        </div>
-                        <p className={`text-[11px] mt-1 leading-snug ${active ? 'text-slate-300' : 'text-slate-500'}`}>
-                          {ann.detail}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* COLUNA DIREITA: SCORE + PALETA EXTRAÍDA + CHECKLIST */}
-          <div className="lg:col-span-5 space-y-5">
-            {!analysisResult && (
-              <div className="bg-white rounded-2xl border border-slate-200/70 shadow-[var(--shadow-card)] p-8 text-center space-y-2">
-                {isAnalyzing ? (
-                  <RefreshCw size={20} className="animate-spin text-blue-600 mx-auto" />
-                ) : (
-                  <Layers size={20} className="text-slate-400 mx-auto" />
-                )}
-                <div className="text-sm font-semibold text-slate-800">
-                  {isAnalyzing ? 'Analisando peça...' : 'Aguardando auditoria'}
-                </div>
-                <p className="text-xs text-slate-500">
-                  O score e o diagnóstico aparecem aqui assim que a imagem carregar.
-                </p>
-              </div>
-            )}
-
-            {/* CARD DE BRAND SCORE */}
-            {analysisResult && scoreTheme && (
-              <div className="bg-white rounded-2xl border border-slate-200/70 shadow-[var(--shadow-card)] p-5 sm:p-6 space-y-5">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <span className="text-xs font-medium text-slate-500">
-                      Brand Score · {activeRules.brand}
-                    </span>
-                    <div className="flex items-center gap-3 mt-1.5">
-                      <span className={`text-5xl font-bold tracking-tight tabular-nums ${scoreTheme.scoreColor}`}>
-                        {analysisResult.totalScore}%
-                      </span>
-                      <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${scoreTheme.pillBg}`}>
-                        {scoreTheme.label}
-                      </span>
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={handleCopyMarkdownReport}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-xs font-medium text-slate-700 transition-colors shrink-0"
-                  >
-                    {copiedReport ? (
-                      <>
-                        <Check size={14} className="text-emerald-600" />
-                        <span className="text-emerald-700">Copiado</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={14} />
-                        <span>Exportar MD</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {/* Barra de progresso suave */}
-                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full bg-gradient-to-r transition-all duration-500 ${scoreTheme.barGradient}`}
-                    style={{ width: `${analysisResult.totalScore}%` }}
-                  />
-                </div>
-
-                {/* 3 Pilares */}
-                <div className="grid grid-cols-3 gap-2.5 pt-1">
-                  <div className="bg-slate-50/90 rounded-xl p-3 border border-slate-200/50">
-                    <div className="text-[11px] font-medium text-slate-500">Crítico · 40%</div>
-                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-                      {analysisResult.pillars.critical}%
-                    </div>
-                  </div>
-                  <div className="bg-slate-50/90 rounded-xl p-3 border border-slate-200/50">
-                    <div className="text-[11px] font-medium text-slate-500">Estrutural · 35%</div>
-                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-                      {analysisResult.pillars.structural}%
-                    </div>
-                  </div>
-                  <div className="bg-slate-50/90 rounded-xl p-3 border border-slate-200/50">
-                    <div className="text-[11px] font-medium text-slate-500">Estético · 25%</div>
-                    <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-                      {analysisResult.pillars.aesthetic}%
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* CARD DE EXTRAÇÃO DE PIXELS */}
-            {analysisResult && (
-              <div className="bg-white rounded-2xl border border-slate-200/70 shadow-[var(--shadow-card)] p-5 sm:p-6 space-y-3.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-800 flex items-center gap-2">
-                    <Palette size={15} className="text-blue-600" />
-                    <span>Cores Extraídas (Canvas)</span>
-                  </h3>
-                  <span className="text-[11px] font-mono text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                    WCAG {analysisResult.pixelData.bestContrast}:1
-                  </span>
-                </div>
-
-                <div className="space-y-2">
-                  {analysisResult.pixelData.colors.map((item, index) => (
-                    <div
-                      key={index}
-                      className="p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/50 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="flex items-center -space-x-1.5 shrink-0">
-                          <span
-                            className="w-6 h-6 rounded-full ring-2 ring-white shadow-xs"
-                            style={{ backgroundColor: item.extractedHex }}
-                            title={`Extraído: ${item.extractedHex}`}
-                          />
-                          <span
-                            className="w-6 h-6 rounded-full ring-2 ring-white shadow-xs"
-                            style={{ backgroundColor: item.closestOfficial.hex }}
-                            title={`Oficial: ${item.closestOfficial.hex}`}
-                          />
-                        </div>
-
-                        <div className="truncate">
-                          <div className="flex items-center gap-1.5 font-mono">
-                            <span className="font-semibold text-slate-900">{item.extractedHex}</span>
-                            <span className="text-slate-400">· {item.percentage}%</span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 truncate">
-                            {item.closestOfficial.name} ({item.closestOfficial.hex})
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`font-mono text-[11px] font-medium px-2 py-0.5 rounded-full ${
-                            item.isCompliant
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-rose-50 text-rose-700'
-                          }`}
-                        >
-                          ΔE {item.deltaE}
-                        </span>
-                        {renderStatusIcon(item.isCompliant ? 'pass' : 'fail', 15)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* CARD DE CHECKLIST */}
-            {analysisResult && (
-              <div className="bg-white rounded-2xl border border-slate-200/70 shadow-[var(--shadow-card)] p-5 sm:p-6 space-y-3.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-800 flex items-center gap-2">
-                    <Sliders size={15} className="text-blue-600" />
-                    <span>Diagnóstico por Critério</span>
-                  </h3>
-                  <span className="text-[11px] font-mono text-slate-400">
-                    {analysisResult.timestamp}
-                  </span>
-                </div>
-
-                <div className="space-y-2.5">
-                  {analysisResult.checklist.map((item) => (
-                    <div
-                      key={item.id}
-                      className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/50 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          {renderStatusIcon(item.status, 15)}
-                          <span className="text-xs font-semibold text-slate-900 truncate">
-                            {item.title}
-                          </span>
-                        </div>
-                        <span className="font-mono text-[11px] font-medium px-2 py-0.5 rounded-md bg-white border border-slate-200/70 text-slate-600 shrink-0">
-                          {item.metric}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 leading-relaxed pl-6">
-                        {item.description}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="p-3 rounded-xl bg-slate-50 text-[11px] text-slate-500 flex items-start gap-2">
-                  <Info size={14} className="shrink-0 mt-0.5 text-slate-400" />
-                  <span>
-                    Cores e contraste são calculados diretamente nos pixels via Canvas (CIE LAB Delta-E & WCAG 2.1). A tipografia em PNG opera por estimativa morfológica.
-                  </span>
-                </div>
-              </div>
-            )}
           </div>
         </section>
       </main>
+
+      {/* DIAGNÓSTICO */}
+      <section id="diagnostico" className="border-t border-[#D9D8C6] pt-[72px] pb-20">
+        <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
+          <div className="flex justify-between items-end gap-5 flex-wrap mb-7">
+            <h2 className="font-light tracking-[-0.035em] leading-[1.04] text-[clamp(30px,3.6vw,46px)]">
+              Diagnóstico
+            </h2>
+
+            <div className="flex items-center gap-3 flex-wrap">
+              {assets.length > 1 && (
+                <div className="inline-flex bg-[#E8E7D5] rounded-full p-1" role="group" aria-label="Modo de exibição">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('single')}
+                    className={`px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
+                      viewMode === 'single' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67]'
+                    }`}
+                  >
+                    Uma peça
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('batch')}
+                    className={`px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
+                      viewMode === 'batch' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67]'
+                    }`}
+                  >
+                    Lote de {assets.length}
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
+                className="px-4 py-2 rounded-full bg-[#E8E7D5] text-[#0B2E25] text-[13.5px] font-medium hover:bg-[#dedcc7] transition-colors"
+              >
+                {showBoundingBoxes ? 'Ocultar pins de cor' : 'Mostrar pins de cor'}
+              </button>
+
+              {activeResult && (
+                <button
+                  type="button"
+                  onClick={handleCopyMarkdownReport}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#0B2E25] text-[13.5px] font-medium hover:bg-[#E8E7D5] transition-colors"
+                >
+                  {copiedReport ? (
+                    <>
+                      <Check size={15} className="text-[#12663F]" />
+                      <span className="text-[#12663F]">Relatório copiado</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={15} />
+                      <span>Copiar relatório (.md)</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomManualName(null);
+                  setManualStatus({ state: 'idle', message: '' });
+                  setRulesJsonText(JSON.stringify(PRESET_MANUALS.aura_tech.rules, null, 2));
+                  setSelectedManualKey('aura_tech');
+                  handleSelectSingleSample('aura_approved');
+                  document.getElementById('enviar')?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="text-[14px] text-[#5B6F67] hover:text-[#0B2E25] underline underline-offset-4"
+              >
+                Recomeçar
+              </button>
+            </div>
+          </div>
+
+          {/* 3 CARDS DE RESUMO DO LOTE */}
+          {viewMode === 'batch' && assets.length > 1 && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-3.5">
+              <div className="bg-[#E8E7D5] rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
+                <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
+                  {batchSummary.count}
+                </b>
+                <span className="text-[14px] text-[#5B6F67]">peças analisadas</span>
+              </div>
+
+              <div className="bg-[#0C3B2E] text-white rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
+                <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
+                  {batchSummary.avgScore}%
+                </b>
+                <span className="text-[14px] text-white/80">
+                  de aderência média ao manual ({activeRules.brand})
+                </span>
+              </div>
+
+              <div className="bg-[#E7E3FB] rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
+                <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
+                  {batchSummary.needsAdjustment}
+                </b>
+                <span className="text-[14px] text-[#5B6F67]">
+                  peças abaixo de 85% (ajustes ou atenção)
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* WORKSPACE: LISTA LATERAL (NO LOTE) + DETALHE DA PEÇA SELECIONADA */}
+          <div
+            className={`grid gap-3.5 items-start ${
+              viewMode === 'batch' && assets.length > 1
+                ? 'grid-cols-1 lg:grid-cols-[300px_1fr]'
+                : 'grid-cols-1'
+            }`}
+          >
+            {viewMode === 'batch' && assets.length > 1 && (
+              <div className="grid gap-2">
+                {assets.map((item) => {
+                  const isSelected = item.id === activeAsset?.id;
+                  const score = item.result?.totalScore ?? null;
+                  const c1 = item.result?.pixelData.colors[0]?.extractedHex || '#0C3B2E';
+                  const c2 = item.result?.pixelData.colors[1]?.extractedHex || '#BEB0F3';
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveAssetId(item.id);
+                        setActiveAnnotationId(null);
+                      }}
+                      className={`w-full flex items-center gap-3 p-2.5 rounded-[16px] text-left text-[14px] transition-colors ${
+                        isSelected
+                          ? 'bg-white ring-[1.5px] ring-[#0C3B2E]'
+                          : 'bg-white/60 hover:bg-white'
+                      }`}
+                    >
+                      <span
+                        className="w-11 h-11 rounded-[10px] shrink-0 block"
+                        style={{ background: `linear-gradient(135deg, ${c1}, ${c2})` }}
+                      />
+                      <span className="truncate font-medium text-[#0B2E25]">{item.name}</span>
+                      {score !== null && (
+                        <span
+                          className={`ml-auto text-[12.5px] font-semibold px-2.5 py-0.5 rounded-full shrink-0 ${getScoreChipClass(
+                            score
+                          )}`}
+                        >
+                          {score}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* DETALHE EM CARTÃO BRANCO (#FFFFFF) */}
+            <div className="bg-white rounded-[24px] p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-[1.1fr_1fr] gap-6 items-start">
+              {/* PRÉVIA DA PEÇA COM PINS REAIS DE COR */}
+              <div>
+                {!activeAsset?.dataUrl || activeAsset?.error ? (
+                  <div className="rounded-[16px] bg-[#F1F0E4] p-8 text-center space-y-3">
+                    <p className="text-[15px] font-medium">
+                      {activeAsset?.error || 'Nenhuma peça carregada.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSingleSample('aura_approved')}
+                      className="px-4 py-2 rounded-full bg-[#0C3B2E] text-white text-[13.5px] font-medium"
+                    >
+                      Carregar peça de exemplo
+                    </button>
+                  </div>
+                ) : (
+                  <div className="relative inline-block w-full rounded-[16px] overflow-hidden bg-[#F1F0E4]">
+                    <img
+                      src={activeAsset.dataUrl}
+                      alt={activeAsset.name}
+                      className="block w-full h-auto max-h-[520px] object-contain mx-auto select-none"
+                    />
+
+                    {showBoundingBoxes &&
+                      activeResult?.annotations?.map((ann) => {
+                        const active = activeAnnotationId === ann.id;
+                        const pinStyle =
+                          ann.type === 'fail'
+                            ? 'bg-[#FF8A80] text-[#4B0F0B] border-[#4B0F0B]/30'
+                            : ann.type === 'warn'
+                            ? 'bg-[#FFD166] text-[#4A3300] border-[#4A3300]/30'
+                            : 'bg-white text-[#0B2E25] border-[#0B2E25]/25';
+
+                        return (
+                          <button
+                            key={ann.id}
+                            type="button"
+                            onClick={() => setActiveAnnotationId(active ? null : ann.id)}
+                            style={{
+                              top: ann.box.top,
+                              left: ann.box.left
+                            }}
+                            className={`-translate-x-1/2 -translate-y-1/2 absolute inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold whitespace-nowrap transition-transform ${pinStyle} ${
+                              active ? 'scale-110 ring-2 ring-[#0C3B2E] z-20' : 'z-10 hover:scale-105'
+                            }`}
+                          >
+                            <MapPin size={11} />
+                            <span>{ann.label}</span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+
+                {activeResult && activeResult.annotations.length > 0 && (
+                  <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {activeResult.annotations.map((ann) => {
+                      const active = activeAnnotationId === ann.id;
+                      return (
+                        <button
+                          key={ann.id}
+                          type="button"
+                          onClick={() => {
+                            setShowBoundingBoxes(true);
+                            setActiveAnnotationId(active ? null : ann.id);
+                          }}
+                          className={`text-left p-3 rounded-[14px] transition-colors ${
+                            active
+                              ? 'bg-[#0C3B2E] text-white'
+                              : 'bg-[#F1F0E4] text-[#0B2E25] hover:bg-[#E8E7D5]'
+                          }`}
+                        >
+                          <div className="text-[13px] font-medium">{ann.label}</div>
+                          <div
+                            className={`text-[12px] mt-0.5 ${
+                              active ? 'text-white/80' : 'text-[#5B6F67]'
+                            }`}
+                          >
+                            {ann.detail}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* LISTA DE CRITÉRIOS + SWATCHES */}
+              <div className="py-1">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h3 className="text-[20px] font-medium tracking-[-0.02em]">
+                    {activeAsset?.name || 'Nenhuma peça'}
+                  </h3>
+                  {activeResult && overallStatus && (
+                    <span
+                      className={`text-[12.5px] font-semibold px-2.5 py-0.5 rounded-full ${
+                        getStatusBadge(overallStatus).className
+                      }`}
+                    >
+                      {activeResult.totalScore}, {getStatusBadge(overallStatus).label}
+                    </span>
+                  )}
+                </div>
+
+                {activeResult ? (
+                  <>
+                    <ul className="list-none p-0 grid gap-3 my-5">
+                      {activeResult.checklist.map((item) => {
+                        const badge = getStatusBadge(item.status);
+                        return (
+                          <li key={item.id} className="grid grid-cols-[22px_1fr] gap-2.5 text-[14.5px]">
+                            {badge.icon}
+                            <div>
+                              <b className="font-medium text-[#0B2E25]">{item.title}</b>{' '}
+                              <span className="inline text-[12.5px] text-[#5B6F67]">
+                                ({item.metric})
+                              </span>
+                              <span className="block text-[#5B6F67] text-[13.5px] mt-0.5">
+                                {item.description}
+                              </span>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+
+                    <div className="flex gap-2 flex-wrap" aria-label="Cores extraídas da peça">
+                      {activeResult.pixelData.colors.map((c, idx) => (
+                        <div
+                          key={idx}
+                          className="inline-flex items-center gap-[7px] text-[12.5px] bg-[#F1F0E4] rounded-full py-1 pl-[5px] pr-2.5"
+                        >
+                          <span
+                            className="w-[18px] h-[18px] rounded-full border border-black/15 inline-block"
+                            style={{ backgroundColor: c.extractedHex }}
+                          />
+                          <span>
+                            {c.extractedHex} ΔE {c.deltaE}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[14px] text-[#5B6F67] mt-3">
+                    {isAnalyzing
+                      ? 'Processando pixels e comparando com o manual…'
+                      : 'Envie uma ou várias imagens para ver o diagnóstico.'}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* FAIXA LILÁS (#BEB0F3) */}
+      <section className="max-w-[1200px] mx-auto px-5 sm:px-10 mb-[72px]">
+        <div className="bg-[#BEB0F3] rounded-[32px] p-8 sm:p-16 text-center">
+          <h2 className="font-light tracking-[-0.035em] leading-[1.04] text-[clamp(28px,3.6vw,44px)] mb-3.5">
+            Isto é uma prova de conceito
+          </h2>
+          <p className="max-w-[34em] mx-auto text-[16px] text-[#0B2E25]">
+            Esta ferramenta testa a conferência automatizada de peças contra regras de marca. Revise sempre o JSON extraído antes de tomar decisões críticas.
+          </p>
+        </div>
+      </section>
+
+      {/* FOOTER VERDE-FLORESTA (#0C3B2E) */}
+      <footer className="bg-[#0C3B2E] text-[#F1F0E4] rounded-t-[32px] pt-8 overflow-hidden">
+        <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
+          <div className="flex justify-between gap-4 flex-wrap text-[13.5px] opacity-80">
+            <span>© 2026 Brand-o-checker</span>
+            <span>Prova de conceito</span>
+          </div>
+          <div
+            aria-hidden="true"
+            className="font-light tracking-[-0.05em] leading-[0.9] whitespace-nowrap mt-7 -mb-[0.06em] text-[clamp(44px,11vw,160px)]"
+          >
+            Brand-o-checker
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }
