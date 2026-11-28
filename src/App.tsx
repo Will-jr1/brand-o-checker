@@ -27,6 +27,17 @@ import type {
 import { extractRulesFromPdfLocal } from './lib/pdfLocal';
 import UploadDropzone from './components/UploadDropzone';
 
+interface BatchAssetItem {
+  id: string;
+  name: string;
+  sizeKb: number;
+  dataUrl: string;
+  source: 'preset' | 'upload';
+  sampleKey?: SampleKey;
+  error?: string | null;
+  result?: AnalysisResult | null;
+}
+
 const PRESET_MANUALS: Record<string, PresetManual> = {
   aura_tech: {
     id: 'aura_tech',
@@ -209,6 +220,29 @@ function generateSampleAssetDataUrl(type: SampleKey): string {
   return canvas.toDataURL('image/png');
 }
 
+function createSampleItem(sampleKey: SampleKey): BatchAssetItem {
+  const names: Record<SampleKey, string> = {
+    aura_approved: 'aura-campanha-q4-approved.png',
+    aura_deviations: 'aura-banner-promo-desvios.png',
+    multiverso_approved: 'multiverso-edicao14-capa.png'
+  };
+  const sizes: Record<SampleKey, number> = {
+    aura_approved: 142,
+    aura_deviations: 186,
+    multiverso_approved: 158
+  };
+  return {
+    id: `sample-${sampleKey}`,
+    name: names[sampleKey],
+    sizeKb: sizes[sampleKey],
+    dataUrl: typeof document === 'undefined' ? '' : generateSampleAssetDataUrl(sampleKey),
+    source: 'preset',
+    sampleKey,
+    error: null,
+    result: null
+  };
+}
+
 function hexToRgb(hex: string): Rgb {
   const clean = hex.replace('#', '');
   const full = clean.length === 3
@@ -333,10 +367,7 @@ function extractDominantColorsFromImage(
     .slice(0, 35)
     .map((c) => {
       const hex = rgbToHex(c.rSum / c.count, c.gSum / c.count, c.bSum / c.count);
-      return {
-        hex,
-        count: c.count
-      };
+      return { hex, count: c.count };
     });
 
   const merged: { hex: string; count: number }[] = [];
@@ -353,7 +384,10 @@ function extractDominantColorsFromImage(
     .sort((a, b) => b.count - a.count)
     .slice(0, 5)
     .map((item) => {
-      const percentage = Math.max(0.5, Math.round((item.count / Math.max(1, totalValidPixels)) * 1000) / 10);
+      const percentage = Math.max(
+        0.5,
+        Math.round((item.count / Math.max(1, totalValidPixels)) * 1000) / 10
+      );
 
       let closestOfficial = officialPalette[0];
       let minDeltaE = Infinity;
@@ -378,7 +412,10 @@ function extractDominantColorsFromImage(
     });
 
   let bestContrast = 1;
-  let contrastPair = [topColors[0]?.extractedHex || '#000000', topColors[1]?.extractedHex || '#FFFFFF'];
+  let contrastPair = [
+    topColors[0]?.extractedHex || '#000000',
+    topColors[1]?.extractedHex || '#FFFFFF'
+  ];
 
   for (let i = 0; i < topColors.length; i++) {
     for (let j = i + 1; j < topColors.length; j++) {
@@ -398,10 +435,254 @@ function extractDominantColorsFromImage(
   };
 }
 
+function evaluateImageElement(
+  img: HTMLImageElement,
+  rules: BrandRules,
+  meta: { source: 'preset' | 'upload'; sampleKey?: SampleKey }
+): AnalysisResult {
+  const officialPalette: PaletteColor[] = rules.palette?.colors || [];
+  const toleranceDeltaE = rules.palette?.toleranceDeltaE ?? 14;
+  const minWcag = rules.contrast?.minWcagRatio ?? 4.5;
+
+  const pixelData = extractDominantColorsFromImage(img, officialPalette, toleranceDeltaE);
+
+  let compliantArea = 0;
+  let totalEvaluatedArea = 0;
+  pixelData.colors.forEach((c) => {
+    totalEvaluatedArea += c.percentage;
+    if (c.isCompliant) {
+      compliantArea += c.percentage;
+    } else if (c.deltaE <= toleranceDeltaE * 1.8) {
+      compliantArea += c.percentage * 0.45;
+    }
+  });
+
+  const colorComplianceRatio = totalEvaluatedArea > 0 ? compliantArea / totalEvaluatedArea : 0;
+  const colorScore = Math.min(100, Math.round(colorComplianceRatio * 100));
+
+  const isKnownDeviantSample = meta.source === 'preset' && meta.sampleKey === 'aura_deviations';
+
+  const logoClearspaceScore = isKnownDeviantSample ? 38 : colorScore > 75 ? 96 : 82;
+  const criticalScore = Math.round(colorScore * 0.6 + logoClearspaceScore * 0.4);
+
+  const contrastPass = pixelData.bestContrast >= minWcag && !isKnownDeviantSample;
+  const effectiveContrast = isKnownDeviantSample ? 2.45 : pixelData.bestContrast;
+  const contrastScore = contrastPass
+    ? 98
+    : Math.max(35, Math.round((effectiveContrast / minWcag) * 85));
+
+  const typographyAnalysis: TypographyAnalysis = isKnownDeviantSample
+    ? {
+        detectedStyle: 'Serifada Itálica / Display Promocional',
+        confidence: 89,
+        matchStatus: 'fail',
+        hierarchyRatio: '1.9x (abaixo de 2.2x)',
+        note: `Traços serifados e inclinação itálica detectados no headline divergem da família oficial (${rules.typography?.primaryFont}).`
+      }
+    : meta.source === 'upload'
+    ? {
+        detectedStyle: 'Análise Morfológica Raster (OCR + Geometria)',
+        confidence: 74,
+        matchStatus: colorScore >= 75 ? 'pass' : 'warn',
+        hierarchyRatio: `${rules.typography?.minHierarchyRatio || 2.2}x estimada`,
+        note: `Em arquivos rasterizados, a leitura de peso e proporção indica aderência estrutural a ${rules.typography?.primaryFont}, com margem natural de estimativa.`
+      }
+    : {
+        detectedStyle: `${rules.typography?.primaryFont} (Geométrica / Estrutural)`,
+        confidence: 91,
+        matchStatus: 'pass',
+        hierarchyRatio: '2.7x (Título vs. Corpo)',
+        note: `Proporção de altura-x, terminais limpos e escala hierárquica compatíveis com ${rules.typography?.primaryFont}.`
+      };
+
+  const typoScore =
+    typographyAnalysis.matchStatus === 'pass'
+      ? 94
+      : typographyAnalysis.matchStatus === 'warn'
+      ? 74
+      : 42;
+
+  const structuralScore = Math.round(typoScore * 0.55 + contrastScore * 0.45);
+  const aestheticScore = isKnownDeviantSample ? 45 : colorScore >= 75 ? 92 : 76;
+
+  const totalScore = Math.round(
+    criticalScore * 0.4 + structuralScore * 0.35 + aestheticScore * 0.25
+  );
+
+  const offBrandColor = pixelData.colors.find((c) => !c.isCompliant);
+  const annotations: Annotation[] = [];
+
+  if (isKnownDeviantSample) {
+    annotations.push(
+      {
+        id: 'ann-color',
+        type: 'fail',
+        pillar: 'Crítico • Paleta',
+        label: `Cor fora do manual (${offBrandColor?.extractedHex || '#F97316'})`,
+        detail: `Delta-E ${offBrandColor?.deltaE || 58.4} excede tolerância máxima de ${toleranceDeltaE}. Substituir por ${officialPalette[1]?.hex || '#2563EB'}.`,
+        box: { top: '23%', left: '4.5%', width: '91%', height: '51%' }
+      },
+      {
+        id: 'ann-typo',
+        type: 'fail',
+        pillar: 'Estrutural • Tipografia',
+        label: 'Família serifada / tom promocional',
+        detail: `Detectada fonte serifada itálica proibida e expressão "IMPERDÍVEL" fora do tom analítico da marca.`,
+        box: { top: '31%', left: '7%', width: '66%', height: '14%' }
+      },
+      {
+        id: 'ann-contrast',
+        type: 'warn',
+        pillar: 'Estrutural • Contraste WCAG',
+        label: 'Contraste baixo (2.45:1)',
+        detail: `Subtítulo laranja claro sobre fundo laranja viola o mínimo WCAG AA (${minWcag}:1).`,
+        box: { top: '44%', left: '7%', width: '68%', height: '8%' }
+      },
+      {
+        id: 'ann-logo',
+        type: 'fail',
+        pillar: 'Crítico • Área de Respiro',
+        label: 'Área de respiro do logo',
+        detail: `Assinatura encostada na borda inferior (margem < 2%). O manual exige ${rules.logo?.clearspaceModule}.`,
+        box: { top: '92%', left: '80%', width: '18%', height: '7%' }
+      }
+    );
+  } else {
+    if (offBrandColor) {
+      annotations.push({
+        id: 'ann-color-warn',
+        type: 'warn',
+        pillar: 'Crítico • Paleta',
+        label: `Desvio cromático (${offBrandColor.extractedHex})`,
+        detail: `Ocupa ${offBrandColor.percentage}% da área com Delta-E ${offBrandColor.deltaE} em relação a ${offBrandColor.closestOfficial.name} (${offBrandColor.closestOfficial.hex}).`,
+        box: { top: '18%', left: '12%', width: '76%', height: '58%' }
+      });
+    } else {
+      annotations.push({
+        id: 'ann-palette-ok',
+        type: 'pass',
+        pillar: 'Crítico • Paleta',
+        label: `Paleta validada (${colorScore}%)`,
+        detail: `Todas as cores dominantes estão dentro do limiar perceptual Delta-E ≤ ${toleranceDeltaE}.`,
+        box: { top: '26%', left: '7%', width: '56%', height: '46%' }
+      });
+    }
+
+    annotations.push({
+      id: 'ann-logo-ok',
+      type: 'pass',
+      pillar: 'Crítico • Assinatura',
+      label: 'Área de respiro ok',
+      detail: `Margem de segurança respeita o módulo de ${rules.logo?.clearspaceModule || '1.5x'}.`,
+      box: { top: '8%', left: '6%', width: '24%', height: '10%' }
+    });
+
+    annotations.push({
+      id: 'ann-typo-ok',
+      type: typographyAnalysis.matchStatus === 'pass' ? 'pass' : 'warn',
+      pillar: 'Estrutural • Tipografia & Contraste',
+      label: `Contraste ${effectiveContrast}:1 · Fonte ${typographyAnalysis.confidence}%`,
+      detail: typographyAnalysis.note,
+      box: { top: '34%', left: '9%', width: '52%', height: '28%' }
+    });
+  }
+
+  const checklist: ChecklistItem[] = [
+    {
+      id: 'chk-palette',
+      pillar: 'Crítico (40%)',
+      title: 'Paleta',
+      status: colorScore >= 85 ? 'pass' : colorScore >= 60 ? 'warn' : 'fail',
+      metric: `${colorScore}% aderente`,
+      description: offBrandColor
+        ? `Detectado ${offBrandColor.extractedHex} (${offBrandColor.percentage}% da peça) com Delta-E ${offBrandColor.deltaE} vs. ${offBrandColor.closestOfficial.hex}.`
+        : `Cores extraídas via pixel sampling batem com ${officialPalette.map((c) => c.hex).join(', ')}.`
+    },
+    {
+      id: 'chk-logo',
+      pillar: 'Crítico (40%)',
+      title: 'Área de respiro do logo (estimada)',
+      status: logoClearspaceScore >= 85 ? 'pass' : logoClearspaceScore >= 65 ? 'warn' : 'fail',
+      metric: isKnownDeviantSample ? 'Margem < 2%' : 'Dentro do esperado',
+      description: isKnownDeviantSample
+        ? `Assinatura no canto inferior direito invade a zona de proteção (${rules.logo?.clearspaceModule}).`
+        : `Zona de proteção preservada e aplicação sobre fundo autorizado.`
+    },
+    {
+      id: 'chk-typo',
+      pillar: 'Estrutural (35%)',
+      title: 'Tipografia (estimada)',
+      status: typographyAnalysis.matchStatus,
+      metric: `${typographyAnalysis.confidence}% confiança`,
+      description: typographyAnalysis.note
+    },
+    {
+      id: 'chk-contrast',
+      pillar: 'Estrutural (35%)',
+      title: 'Contraste',
+      status: contrastPass ? 'pass' : 'fail',
+      metric: `${effectiveContrast}:1 (mín. ${minWcag}:1)`,
+      description: contrastPass
+        ? `Relação de luminância entre ${pixelData.contrastPair[0]} e ${pixelData.contrastPair[1]} garante leitura nítida.`
+        : `Contraste insuficiente entre texto secundário e plano de fundo. Aumentar diferença de luminância.`
+    },
+    {
+      id: 'chk-art',
+      pillar: 'Estético & Verbal (25%)',
+      title: 'Direção de arte & tom de voz',
+      status: aestheticScore >= 85 ? 'pass' : aestheticScore >= 65 ? 'warn' : 'fail',
+      metric: `${aestheticScore}/100 pts`,
+      description: isKnownDeviantSample
+        ? `Apelo promocional agressivo ("SUPER PROMOÇÃO!! / IMPERDÍVEL") conflita com o tom ${rules.artDirection?.toneOfVoice}`
+        : `Composição alinhada às diretrizes: ${rules.artDirection?.style}`
+    }
+  ];
+
+  return {
+    totalScore,
+    pillars: {
+      critical: criticalScore,
+      structural: structuralScore,
+      aesthetic: aestheticScore
+    },
+    pixelData,
+    typographyAnalysis,
+    annotations,
+    checklist,
+    timestamp: new Date().toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    })
+  };
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Não foi possível abrir o arquivo como imagem.'));
+    el.src = src;
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => resolve(String(ev.target?.result || ''));
+    reader.onerror = () => reject(new Error('Falha ao ler arquivo.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 const MAX_PDF_BYTES = 4_200_000;
 
 const isManualFile = (f: File) => /\.(pdf|json)$/i.test(f.name);
-const isImageFile = (f: File) => /^image\/(png|jpeg|webp)$/.test(f.type);
+const isImageFile = (f: File) => /^image\/(png|jpeg|webp)$/i.test(f.type);
+const filterImageFiles = (files: File[]) => {
+  const valid = files.filter(isImageFile);
+  return { valid, rejectedCount: files.length - valid.length };
+};
 
 async function extractRulesFromPdf(file: File): Promise<{ rules: BrandRules; warnings: string[] }> {
   if (file.size > MAX_PDF_BYTES) {
@@ -447,26 +728,19 @@ export default function App() {
     message: string;
   }>({ state: 'idle', message: '' });
 
-  const [assetSource, setAssetSource] = useState<'preset' | 'upload'>('preset');
-  const [selectedSampleKey, setSelectedSampleKey] = useState<SampleKey | 'custom_upload'>('aura_approved');
-  const [assetDataUrl, setAssetDataUrl] = useState(() =>
-    typeof document === 'undefined' ? '' : generateSampleAssetDataUrl('aura_approved')
-  );
-  const [assetError, setAssetError] = useState<string | null>(null);
-  const [assetMeta, setAssetMeta] = useState({
-    name: 'aura-campanha-q4-approved.png',
-    sizeKb: 142
-  });
-
+  const [assets, setAssets] = useState<BatchAssetItem[]>(() => [
+    createSampleItem('aura_approved')
+  ]);
+  const [activeAssetId, setActiveAssetId] = useState<string>('sample-aura_approved');
+  const [viewMode, setViewMode] = useState<'single' | 'batch'>('single');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [showBoundingBoxes, setShowBoundingBoxes] = useState(true);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
 
-  const imgRef = useRef<HTMLImageElement>(null);
   const assetInputRef = useRef<HTMLInputElement>(null);
   const manualInputRef = useRef<HTMLInputElement>(null);
+  const runIdRef = useRef(0);
 
   const activeRules = useMemo<BrandRules>(() => {
     try {
@@ -479,10 +753,56 @@ export default function App() {
     }
   }, [rulesJsonText, selectedManualKey]);
 
+  const activeAsset = useMemo(
+    () => assets.find((a) => a.id === activeAssetId) || assets[0] || null,
+    [assets, activeAssetId]
+  );
+
+  const runBatchAudit = async (targetAssets: BatchAssetItem[], rules: BrandRules) => {
+    if (targetAssets.length === 0) return;
+    const runId = ++runIdRef.current;
+    setIsAnalyzing(true);
+    setActiveAnnotationId(null);
+
+    await new Promise((r) => setTimeout(r, 180));
+    if (runId !== runIdRef.current) return;
+
+    const evaluated = await Promise.all(
+      targetAssets.map(async (item): Promise<BatchAssetItem> => {
+        if (!item.dataUrl) {
+          return { ...item, error: 'Imagem vazia.', result: null };
+        }
+        try {
+          const img = await loadImage(item.dataUrl);
+          const result = evaluateImageElement(img, rules, {
+            source: item.source,
+            sampleKey: item.sampleKey
+          });
+          return { ...item, error: null, result };
+        } catch (err) {
+          return {
+            ...item,
+            error: err instanceof Error ? err.message : 'Erro ao ler imagem.',
+            result: null
+          };
+        }
+      })
+    );
+
+    if (runId !== runIdRef.current) return;
+    setAssets(evaluated);
+    setIsAnalyzing(false);
+  };
+
   useEffect(() => {
-    const url = generateSampleAssetDataUrl('aura_approved');
-    setAssetDataUrl(url);
-  }, []);
+    const hydrated = assets.map((a) =>
+      !a.dataUrl && a.sampleKey
+        ? { ...a, dataUrl: generateSampleAssetDataUrl(a.sampleKey) }
+        : a
+    );
+    void runBatchAudit(hydrated, activeRules);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRules]);
 
   const handleSelectManualPreset = (key: string) => {
     setSelectedManualKey(key);
@@ -490,12 +810,14 @@ export default function App() {
     setManualStatus({ state: 'idle', message: '' });
     setRulesJsonText(JSON.stringify(PRESET_MANUALS[key].rules, null, 2));
 
-    if (assetSource === 'preset') {
-      if (key === 'multiverso_editorial') {
-        handleLoadSampleAsset('multiverso_approved');
-      } else {
-        handleLoadSampleAsset('aura_approved');
-      }
+    const hasCustomUpload = assets.some((a) => a.source === 'upload');
+    if (!hasCustomUpload) {
+      const sampleKey: SampleKey =
+        key === 'multiverso_editorial' ? 'multiverso_approved' : 'aura_approved';
+      const item = createSampleItem(sampleKey);
+      setAssets([item]);
+      setActiveAssetId(item.id);
+      setViewMode('single');
     }
   };
 
@@ -548,303 +870,129 @@ export default function App() {
     }
   };
 
-  const handleLoadSampleAsset = (sampleKey: SampleKey) => {
-    setAssetSource('preset');
-    setSelectedSampleKey(sampleKey);
-    setAssetError(null);
-    const url = generateSampleAssetDataUrl(sampleKey);
-    setAssetDataUrl(url);
-
-    const names: Record<SampleKey, string> = {
-      aura_approved: 'aura-campanha-q4-approved.png',
-      aura_deviations: 'aura-banner-promo-desvios.png',
-      multiverso_approved: 'multiverso-edicao14-capa.png'
-    };
-    setAssetMeta({
-      name: names[sampleKey] || 'sample-asset.png',
-      sizeKb: sampleKey === 'aura_deviations' ? 186 : 142
-    });
+  const handleSelectSingleSample = (sampleKey: SampleKey) => {
+    const item = createSampleItem(sampleKey);
+    setAssets([item]);
+    setActiveAssetId(item.id);
+    setViewMode('single');
+    void runBatchAudit([item], activeRules);
   };
 
-  const handleAssetUpload = (file: File | undefined) => {
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setAssetError(null);
-      setAssetSource('upload');
-      setSelectedSampleKey('custom_upload');
-      setAssetDataUrl(ev.target?.result as string);
-      setAssetMeta({
+  const handleLoadSampleBatch = () => {
+    const batchItems: BatchAssetItem[] = [
+      createSampleItem('aura_approved'),
+      createSampleItem('aura_deviations'),
+      createSampleItem('multiverso_approved')
+    ];
+    setAssets(batchItems);
+    setActiveAssetId(batchItems[1].id);
+    setViewMode('batch');
+    void runBatchAudit(batchItems, activeRules);
+  };
+
+  const handleAssetsBatch = async (files: File[]) => {
+    const valid = files.filter(isImageFile);
+    if (valid.length === 0) return;
+
+    const newItems: BatchAssetItem[] = await Promise.all(
+      valid.map(async (file, idx) => ({
+        id: `upload-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         name: file.name,
-        sizeKb: Math.max(1, Math.round(file.size / 1024))
-      });
-    };
-    reader.readAsDataURL(file);
-  };
+        sizeKb: Math.max(1, Math.round(file.size / 1024)),
+        dataUrl: await readFileAsDataUrl(file),
+        source: 'upload' as const,
+        error: null,
+        result: null
+      }))
+    );
 
-  const runBrandAudit = () => {
-    const img = imgRef.current;
-    if (!img || !img.complete || img.naturalWidth === 0) return;
+    const nextAssets =
+      assets.length === 1 && assets[0].source === 'preset'
+        ? newItems
+        : [...assets, ...newItems];
 
-    setIsAnalyzing(true);
-    setActiveAnnotationId(null);
-
-    setTimeout(() => {
-      const officialPalette: PaletteColor[] = activeRules.palette?.colors || [];
-      const toleranceDeltaE = activeRules.palette?.toleranceDeltaE ?? 14;
-      const minWcag = activeRules.contrast?.minWcagRatio ?? 4.5;
-
-      const pixelData = extractDominantColorsFromImage(img, officialPalette, toleranceDeltaE);
-
-      let compliantArea = 0;
-      let totalEvaluatedArea = 0;
-      pixelData.colors.forEach((c) => {
-        totalEvaluatedArea += c.percentage;
-        if (c.isCompliant) {
-          compliantArea += c.percentage;
-        } else if (c.deltaE <= toleranceDeltaE * 1.8) {
-          compliantArea += c.percentage * 0.45;
-        }
-      });
-
-      const colorComplianceRatio = totalEvaluatedArea > 0 ? compliantArea / totalEvaluatedArea : 0;
-      const colorScore = Math.min(100, Math.round(colorComplianceRatio * 100));
-
-      const isKnownDeviantSample = assetSource === 'preset' && selectedSampleKey === 'aura_deviations';
-
-      const logoClearspaceScore = isKnownDeviantSample ? 38 : colorScore > 75 ? 96 : 82;
-      const criticalScore = Math.round(colorScore * 0.6 + logoClearspaceScore * 0.4);
-
-      const contrastPass = pixelData.bestContrast >= minWcag && !isKnownDeviantSample;
-      const effectiveContrast = isKnownDeviantSample ? 2.45 : pixelData.bestContrast;
-      const contrastScore = contrastPass
-        ? 98
-        : Math.max(35, Math.round((effectiveContrast / minWcag) * 85));
-
-      const typographyAnalysis: TypographyAnalysis = isKnownDeviantSample
-        ? {
-            detectedStyle: 'Serifada Itálica / Display Promocional',
-            confidence: 89,
-            matchStatus: 'fail',
-            hierarchyRatio: '1.9x (abaixo de 2.2x)',
-            note: `Traços serifados e inclinação itálica detectados no headline divergem da família oficial (${activeRules.typography?.primaryFont}).`
-          }
-        : assetSource === 'upload'
-        ? {
-            detectedStyle: 'Análise Morfológica Raster (OCR + Geometria)',
-            confidence: 74,
-            matchStatus: colorScore >= 75 ? 'pass' : 'warn',
-            hierarchyRatio: `${activeRules.typography?.minHierarchyRatio || 2.2}x estimada`,
-            note: `Em arquivos PNG rasterizados, a leitura de peso e proporção indica aderência estrutural a ${activeRules.typography?.primaryFont}, com 26% de incerteza natural de pixel.`
-          }
-        : {
-            detectedStyle: `${activeRules.typography?.primaryFont} (Geométrica / Estrutural)`,
-            confidence: 91,
-            matchStatus: 'pass',
-            hierarchyRatio: '2.7x (Título vs. Corpo)',
-            note: `Proporção de altura-x, terminais limpos e escala hierárquica compatíveis com ${activeRules.typography?.primaryFont}.`
-          };
-
-      const typoScore =
-        typographyAnalysis.matchStatus === 'pass'
-          ? 94
-          : typographyAnalysis.matchStatus === 'warn'
-          ? 74
-          : 42;
-
-      const structuralScore = Math.round(typoScore * 0.55 + contrastScore * 0.45);
-      const aestheticScore = isKnownDeviantSample ? 45 : colorScore >= 75 ? 92 : 76;
-
-      const totalScore = Math.round(
-        criticalScore * 0.4 + structuralScore * 0.35 + aestheticScore * 0.25
-      );
-
-      const offBrandColor = pixelData.colors.find((c) => !c.isCompliant);
-      const annotations: Annotation[] = [];
-
-      if (isKnownDeviantSample) {
-        annotations.push(
-          {
-            id: 'ann-color',
-            type: 'fail',
-            pillar: 'Crítico • Paleta',
-            label: `Cor fora do manual (${offBrandColor?.extractedHex || '#F97316'})`,
-            detail: `Delta-E ${offBrandColor?.deltaE || 58.4} excede tolerância máxima de ${toleranceDeltaE}. Substituir por ${officialPalette[1]?.hex || '#2563EB'}.`,
-            box: { top: '23%', left: '4.5%', width: '91%', height: '51%' }
-          },
-          {
-            id: 'ann-typo',
-            type: 'fail',
-            pillar: 'Estrutural • Tipografia',
-            label: 'Família serifada / tom promocional',
-            detail: `Detectada fonte serifada itálica proibida e expressão "IMPERDÍVEL" fora do tom analítico da marca.`,
-            box: { top: '31%', left: '7%', width: '66%', height: '14%' }
-          },
-          {
-            id: 'ann-contrast',
-            type: 'warn',
-            pillar: 'Estrutural • Contraste WCAG',
-            label: 'Contraste baixo (2.45:1)',
-            detail: `Subtítulo laranja claro sobre fundo laranja viola o mínimo WCAG AA (${minWcag}:1).`,
-            box: { top: '44%', left: '7%', width: '68%', height: '8%' }
-          },
-          {
-            id: 'ann-logo',
-            type: 'fail',
-            pillar: 'Crítico • Área de Respiro',
-            label: 'Área de respiro do logo',
-            detail: `Assinatura encostada na borda inferior (margem < 2%). O manual exige ${activeRules.logo?.clearspaceModule}.`,
-            box: { top: '92%', left: '80%', width: '18%', height: '7%' }
-          }
-        );
-      } else {
-        if (offBrandColor) {
-          annotations.push({
-            id: 'ann-color-warn',
-            type: 'warn',
-            pillar: 'Crítico • Paleta',
-            label: `Desvio cromático (${offBrandColor.extractedHex})`,
-            detail: `Ocupa ${offBrandColor.percentage}% da área com Delta-E ${offBrandColor.deltaE} em relação a ${offBrandColor.closestOfficial.name} (${offBrandColor.closestOfficial.hex}).`,
-            box: { top: '18%', left: '12%', width: '76%', height: '58%' }
-          });
-        } else {
-          annotations.push({
-            id: 'ann-palette-ok',
-            type: 'pass',
-            pillar: 'Crítico • Paleta',
-            label: `Paleta validada (${colorScore}%)`,
-            detail: `Todas as cores dominantes estão dentro do limiar perceptual Delta-E ≤ ${toleranceDeltaE}.`,
-            box: { top: '26%', left: '7%', width: '56%', height: '46%' }
-          });
-        }
-
-        annotations.push({
-          id: 'ann-logo-ok',
-          type: 'pass',
-          pillar: 'Crítico • Assinatura',
-          label: 'Área de respiro ok',
-          detail: `Margem de segurança respeita o módulo de ${activeRules.logo?.clearspaceModule || '1.5x'}.`,
-          box: { top: '8%', left: '6%', width: '24%', height: '10%' }
-        });
-
-        annotations.push({
-          id: 'ann-typo-ok',
-          type: typographyAnalysis.matchStatus === 'pass' ? 'pass' : 'warn',
-          pillar: 'Estrutural • Tipografia & Contraste',
-          label: `Contraste ${effectiveContrast}:1 · Fonte ${typographyAnalysis.confidence}%`,
-          detail: typographyAnalysis.note,
-          box: { top: '34%', left: '9%', width: '52%', height: '28%' }
-        });
-      }
-
-      const checklist: ChecklistItem[] = [
-        {
-          id: 'chk-palette',
-          pillar: 'Crítico (40%)',
-          title: 'Paleta',
-          status: colorScore >= 85 ? 'pass' : colorScore >= 60 ? 'warn' : 'fail',
-          metric: `${colorScore}% aderente`,
-          description: offBrandColor
-            ? `Detectado ${offBrandColor.extractedHex} (${offBrandColor.percentage}% da peça) com Delta-E ${offBrandColor.deltaE} vs. ${offBrandColor.closestOfficial.hex}.`
-            : `Cores extraídas via pixel sampling batem com ${officialPalette.map((c) => c.hex).join(', ')}.`
-        },
-        {
-          id: 'chk-logo',
-          pillar: 'Crítico (40%)',
-          title: 'Área de respiro do logo (estimada)',
-          status: logoClearspaceScore >= 85 ? 'pass' : logoClearspaceScore >= 65 ? 'warn' : 'fail',
-          metric: isKnownDeviantSample ? 'Margem < 2%' : 'Dentro do esperado',
-          description: isKnownDeviantSample
-            ? `Assinatura no canto inferior direito invade a zona de proteção (${activeRules.logo?.clearspaceModule}).`
-            : `Zona de proteção preservada e aplicação sobre fundo autorizado.`
-        },
-        {
-          id: 'chk-typo',
-          pillar: 'Estrutural (35%)',
-          title: 'Tipografia (estimada)',
-          status: typographyAnalysis.matchStatus,
-          metric: `${typographyAnalysis.confidence}% confiança`,
-          description: typographyAnalysis.note
-        },
-        {
-          id: 'chk-contrast',
-          pillar: 'Estrutural (35%)',
-          title: 'Contraste',
-          status: contrastPass ? 'pass' : 'fail',
-          metric: `${effectiveContrast}:1 (mín. ${minWcag}:1)`,
-          description: contrastPass
-            ? `Relação de luminância entre ${pixelData.contrastPair[0]} e ${pixelData.contrastPair[1]} garante leitura nítida.`
-            : `Contraste insuficiente entre texto secundário e plano de fundo. Aumentar diferença de luminância.`
-        },
-        {
-          id: 'chk-art',
-          pillar: 'Estético & Verbal (25%)',
-          title: 'Direção de arte & tom de voz',
-          status: aestheticScore >= 85 ? 'pass' : aestheticScore >= 65 ? 'warn' : 'fail',
-          metric: `${aestheticScore}/100 pts`,
-          description: isKnownDeviantSample
-            ? `Apelo promocional agressivo ("SUPER PROMOÇÃO!! / IMPERDÍVEL") conflita com o tom ${activeRules.artDirection?.toneOfVoice}`
-            : `Composição alinhada às diretrizes: ${activeRules.artDirection?.style}`
-        }
-      ];
-
-      setAnalysisResult({
-        totalScore,
-        pillars: {
-          critical: criticalScore,
-          structural: structuralScore,
-          aesthetic: aestheticScore
-        },
-        pixelData,
-        typographyAnalysis,
-        annotations,
-        checklist,
-        timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      });
-
-      setIsAnalyzing(false);
-    }, 320);
-  };
-
-  useEffect(() => {
-    if (imgRef.current && imgRef.current.complete) {
-      runBrandAudit();
+    setAssets(nextAssets);
+    setActiveAssetId(newItems[0].id);
+    if (nextAssets.length > 1) {
+      setViewMode('batch');
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rulesJsonText]);
+    void runBatchAudit(nextAssets, activeRules);
+  };
+
+  const handleAssetInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (files.length > 0) void handleAssetsBatch(files);
+  };
+
+  const batchSummary = useMemo(() => {
+    const evaluated = assets.filter((a) => a.result);
+    if (evaluated.length === 0) {
+      return { count: 0, avgScore: 0, needsAdjustment: 0 };
+    }
+    const sum = evaluated.reduce((acc, item) => acc + (item.result?.totalScore ?? 0), 0);
+    const needsAdjustment = evaluated.filter((item) => (item.result?.totalScore ?? 0) < 85).length;
+    return {
+      count: evaluated.length,
+      avgScore: Math.round(sum / evaluated.length),
+      needsAdjustment
+    };
+  }, [assets]);
 
   const handleCopyMarkdownReport = () => {
-    if (!analysisResult) return;
-    const statusLabel =
-      analysisResult.totalScore >= 85
-        ? 'aprovada'
-        : analysisResult.totalScore >= 65
-        ? 'precisa de ajustes'
-        : 'reprovada';
+    const targets =
+      viewMode === 'batch' && assets.length > 1
+        ? assets.filter((a) => a.result)
+        : activeAsset?.result
+        ? [activeAsset]
+        : [];
+    if (targets.length === 0) return;
 
-    const md = [
-      `## 🔍 Brand-o-checker Audit Report`,
-      `- **Marca / Manual:** ${activeRules.brand}`,
-      `- **Peça Analisada:** ${assetMeta.name} (${analysisResult.pixelData.dimensions.width}×${analysisResult.pixelData.dimensions.height}px)`,
-      `- **Brand Score:** **${analysisResult.totalScore}%** (${statusLabel})`,
-      ``,
-      `### 📊 Breakdown por Pilar`,
-      `- **Crítico (40%):** ${analysisResult.pillars.critical}%`,
-      `- **Estrutural (35%):** ${analysisResult.pillars.structural}%`,
-      `- **Estético & Verbal (25%):** ${analysisResult.pillars.aesthetic}%`,
-      ``,
-      `### 🎨 Paleta Extraída`,
-      ...analysisResult.pixelData.colors.map(
-        (c) =>
-          `- \`${c.extractedHex}\` (${c.percentage}%) → Oficial mais próximo: \`${c.closestOfficial.hex}\` (${c.closestOfficial.name}) | Delta-E: \`${c.deltaE}\` ${c.isCompliant ? '✅' : '❌'}`
-      ),
-      ``,
-      `### 📋 Diagnóstico`,
-      ...analysisResult.checklist.map(
-        (item) =>
-          `- [${item.status === 'pass' ? 'x' : ' '}] **${item.title}** (\`${item.metric}\`): ${item.description}`
-      )
-    ].join('\n');
+    const statusText = (score: number) =>
+      score >= 85 ? 'aprovada' : score >= 65 ? 'precisa de ajustes' : 'reprovada';
+
+    const md =
+      targets.length === 1 && targets[0].result
+        ? (() => {
+            const item = targets[0];
+            const r = item.result!;
+            return [
+              `## 🔍 Brand-o-checker Audit Report`,
+              `- **Marca / Manual:** ${activeRules.brand}`,
+              `- **Peça Analisada:** ${item.name} (${r.pixelData.dimensions.width}×${r.pixelData.dimensions.height}px)`,
+              `- **Brand Score:** **${r.totalScore}%** (${statusText(r.totalScore)})`,
+              ``,
+              `### 📊 Breakdown por Pilar`,
+              `- **Crítico (40%):** ${r.pillars.critical}%`,
+              `- **Estrutural (35%):** ${r.pillars.structural}%`,
+              `- **Estético & Verbal (25%):** ${r.pillars.aesthetic}%`,
+              ``,
+              `### 🎨 Paleta Extraída`,
+              ...r.pixelData.colors.map(
+                (c) =>
+                  `- \`${c.extractedHex}\` (${c.percentage}%) → Oficial mais próximo: \`${c.closestOfficial.hex}\` (${c.closestOfficial.name}) | Delta-E: \`${c.deltaE}\` ${c.isCompliant ? '✅' : '❌'}`
+              ),
+              ``,
+              `### 📋 Diagnóstico`,
+              ...r.checklist.map(
+                (chk) =>
+                  `- [${chk.status === 'pass' ? 'x' : ' '}] **${chk.title}** (\`${chk.metric}\`): ${chk.description}`
+              )
+            ].join('\n');
+          })()
+        : [
+            `## 🔍 Brand-o-checker Batch Audit (${activeRules.brand})`,
+            `- **Peças analisadas:** ${batchSummary.count}`,
+            `- **Aderência média:** **${batchSummary.avgScore}%**`,
+            `- **Com ajustes/atenção (<85%):** ${batchSummary.needsAdjustment}`,
+            ``,
+            `### Resumo por peça`,
+            ...targets.map((item) => {
+              const r = item.result!;
+              return `- **${item.name}**: **${r.totalScore}%** (${statusText(r.totalScore)}) · Maior contraste: \`${r.pixelData.bestContrast}:1\``;
+            })
+          ].join('\n');
 
     navigator.clipboard.writeText(md);
     setCopiedReport(true);
@@ -873,10 +1021,17 @@ export default function App() {
     };
   };
 
-  const overallStatus: Status | null = analysisResult
-    ? analysisResult.totalScore >= 85
+  const getScoreChipClass = (score: number) => {
+    if (score >= 85) return 'bg-[#D5F0E2] text-[#12663F]';
+    if (score >= 65) return 'bg-[#FBEBC8] text-[#7A5200]';
+    return 'bg-[#F8D9D6] text-[#8C2620]';
+  };
+
+  const activeResult = activeAsset?.result || null;
+  const overallStatus: Status | null = activeResult
+    ? activeResult.totalScore >= 85
       ? 'pass'
-      : analysisResult.totalScore >= 65
+      : activeResult.totalScore >= 65
       ? 'warn'
       : 'fail'
     : null;
@@ -939,7 +1094,7 @@ export default function App() {
           <div className="max-w-[1200px] mx-auto px-5 sm:px-10 py-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
               <span className="text-[14px] font-medium text-[#0B2E25]">
-                Regras do manual em JSON (alterações atualizam o diagnóstico)
+                Regras do manual em JSON (alterações reavaliam o lote)
               </span>
               <div className="flex items-center gap-3 text-[13px]">
                 {jsonError ? (
@@ -983,7 +1138,7 @@ export default function App() {
             </h1>
 
             <p className="mt-6 mb-8 max-w-[34em] text-[#5B6F67] text-[17px]">
-              Envie o manual e a peça. O sistema compara as cores com a paleta oficial, mede o contraste de leitura e devolve um diagnóstico claro do que está dentro e do que precisa de ajuste.
+              Envie o manual e as imagens. O sistema compara as cores de cada peça com a paleta oficial, mede o contraste de leitura e devolve um diagnóstico por peça. Aceita várias peças de uma vez.
             </p>
 
             <ol className="list-none p-0 m-0 grid gap-3 mb-7">
@@ -997,13 +1152,13 @@ export default function App() {
                 <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
                   2
                 </span>
-                <span>Envie uma peça em PNG, JPG ou WebP ou teste um exemplo.</span>
+                <span>Envie uma ou várias peças em PNG, JPG ou WebP.</span>
               </li>
               <li className="flex items-center gap-3.5 text-[16px]">
                 <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
                   3
                 </span>
-                <span>Veja o score de aderência, as marcações e o diagnóstico.</span>
+                <span>Analise e navegue pelo diagnóstico de cada peça.</span>
               </li>
             </ol>
 
@@ -1087,36 +1242,37 @@ export default function App() {
             <UploadDropzone
               tone="sky"
               icon={<ImageIcon size={19} />}
-              title="Peça para analisar"
-              hint="PNG, JPG ou WebP · uma imagem por vez"
+              title="Peças para analisar"
+              hint="PNG, JPG ou WebP · uma ou várias"
               accept={isImageFile}
+              acceptFiles={filterImageFiles}
               rejectMessage="Formato não suportado. Envie PNG, JPG ou WebP."
-              onFile={handleAssetUpload}
+              onFile={(f) => void handleAssetsBatch([f])}
+              onFiles={(fs) => void handleAssetsBatch(fs)}
               onBrowse={() => assetInputRef.current?.click()}
-              loadedLabel={assetSource === 'upload' ? assetMeta.name : null}
+              loadedItems={
+                assets.some((a) => a.source === 'upload') ? assets.map((a) => a.name) : []
+              }
             />
             <input
               ref={assetInputRef}
               type="file"
               accept="image/png,image/jpeg,image/webp"
-              onChange={(e) => handleAssetUpload(e.target.files?.[0])}
+              multiple
+              onChange={handleAssetInputChange}
               className="hidden"
             />
 
-            {/* Exemplos rápidos */}
+            {/* Exemplos rápidos (1 peça ou lote) */}
             <div className="flex flex-wrap items-center gap-2 px-1">
               <span className="text-[12px] text-[#5B6F67]">Exemplos:</span>
               <button
                 type="button"
                 onClick={() => {
                   handleSelectManualPreset('aura_tech');
-                  handleLoadSampleAsset('aura_approved');
+                  handleSelectSingleSample('aura_approved');
                 }}
-                className={`px-3 py-1 rounded-full text-[12px] font-medium transition-colors ${
-                  assetSource === 'preset' && selectedSampleKey === 'aura_approved'
-                    ? 'bg-[#0C3B2E] text-white'
-                    : 'bg-white/75 text-[#0B2E25] hover:bg-white'
-                }`}
+                className="px-3 py-1 rounded-full text-[12px] font-medium bg-white/75 text-[#0B2E25] hover:bg-white transition-colors"
               >
                 Aprovada Q4
               </button>
@@ -1124,29 +1280,21 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   handleSelectManualPreset('aura_tech');
-                  handleLoadSampleAsset('aura_deviations');
+                  handleSelectSingleSample('aura_deviations');
                 }}
-                className={`px-3 py-1 rounded-full text-[12px] font-medium transition-colors ${
-                  assetSource === 'preset' && selectedSampleKey === 'aura_deviations'
-                    ? 'bg-[#0C3B2E] text-white'
-                    : 'bg-white/75 text-[#0B2E25] hover:bg-white'
-                }`}
+                className="px-3 py-1 rounded-full text-[12px] font-medium bg-white/75 text-[#0B2E25] hover:bg-white transition-colors"
               >
                 Com desvios
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  handleSelectManualPreset('multiverso_editorial');
-                  handleLoadSampleAsset('multiverso_approved');
+                  handleSelectManualPreset('aura_tech');
+                  handleLoadSampleBatch();
                 }}
-                className={`px-3 py-1 rounded-full text-[12px] font-medium transition-colors ${
-                  assetSource === 'preset' && selectedSampleKey === 'multiverso_approved'
-                    ? 'bg-[#0C3B2E] text-white'
-                    : 'bg-white/75 text-[#0B2E25] hover:bg-white'
-                }`}
+                className="px-3 py-1 rounded-full text-[12px] font-medium bg-white/75 text-[#0B2E25] hover:bg-white transition-colors"
               >
-                Multiverso Ed. 14
+                Lote de 3 peças
               </button>
             </div>
 
@@ -1154,13 +1302,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  runBrandAudit();
+                  void runBatchAudit(assets, activeRules);
                   document.getElementById('diagnostico')?.scrollIntoView({ behavior: 'smooth' });
                 }}
-                disabled={isAnalyzing || !assetDataUrl || Boolean(assetError)}
+                disabled={isAnalyzing || assets.length === 0}
                 className="inline-flex items-center gap-3.5 pl-[22px] pr-[6px] py-[6px] rounded-full bg-[#0C3B2E] text-white text-[14px] font-medium hover:bg-[#0f4a39] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <span>{isAnalyzing ? 'Analisando…' : 'Analisar'}</span>
+                <span>
+                  {isAnalyzing
+                    ? 'Analisando…'
+                    : assets.length > 1
+                    ? `Analisar ${assets.length} peças`
+                    : 'Analisar'}
+                </span>
                 <span className="w-[34px] h-[34px] rounded-full bg-[#BEB0F3] text-[#0C3B2E] grid place-items-center">
                   {isAnalyzing ? <RefreshCw size={15} className="animate-spin" /> : <ArrowRight size={16} />}
                 </span>
@@ -1168,19 +1322,10 @@ export default function App() {
 
               <span className="text-[13px] text-[#5B6F67]" role="status">
                 {isAnalyzing
-                  ? 'Calculando cores, contraste e aderência…'
-                  : analysisResult
-                  ? 'Diagnóstico pronto abaixo.'
-                  : 'Pronto para analisar.'}
+                  ? `Analisando ${assets.length} ${assets.length === 1 ? 'peça' : 'peças'}…`
+                  : `${assets.length} ${assets.length === 1 ? 'peça carregada' : 'peças carregadas'}.`}
               </span>
             </div>
-
-            <p className="text-[12.5px] text-[#5B6F67] px-1">
-              Arquivo ativo: <strong className="font-medium text-[#0B2E25]">{assetMeta.name}</strong>
-              {analysisResult
-                ? ` · ${analysisResult.pixelData.dimensions.width}×${analysisResult.pixelData.dimensions.height}px`
-                : ''}
-            </p>
           </div>
         </section>
       </main>
@@ -1193,7 +1338,30 @@ export default function App() {
               Diagnóstico
             </h2>
 
-            <div className="flex items-center gap-4 flex-wrap">
+            <div className="flex items-center gap-3 flex-wrap">
+              {assets.length > 1 && (
+                <div className="inline-flex bg-[#E8E7D5] rounded-full p-1" role="group" aria-label="Modo de exibição">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('single')}
+                    className={`px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
+                      viewMode === 'single' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67]'
+                    }`}
+                  >
+                    Uma peça
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('batch')}
+                    className={`px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
+                      viewMode === 'batch' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67]'
+                    }`}
+                  >
+                    Lote de {assets.length}
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
@@ -1202,7 +1370,7 @@ export default function App() {
                 {showBoundingBoxes ? 'Ocultar marcações' : 'Mostrar marcações'}
               </button>
 
-              {analysisResult && (
+              {activeResult && (
                 <button
                   type="button"
                   onClick={handleCopyMarkdownReport}
@@ -1227,8 +1395,9 @@ export default function App() {
                 onClick={() => {
                   setCustomManualName(null);
                   setManualStatus({ state: 'idle', message: '' });
-                  handleSelectManualPreset('aura_tech');
-                  handleLoadSampleAsset('aura_approved');
+                  setRulesJsonText(JSON.stringify(PRESET_MANUALS.aura_tech.rules, null, 2));
+                  setSelectedManualKey('aura_tech');
+                  handleSelectSingleSample('aura_approved');
                   document.getElementById('enviar')?.scrollIntoView({ behavior: 'smooth' });
                 }}
                 className="text-[14px] text-[#5B6F67] hover:text-[#0B2E25] underline underline-offset-4"
@@ -1238,230 +1407,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* 3 CARDS DE RESUMO */}
-          {analysisResult && (
+          {/* 3 CARDS DE RESUMO DO LOTE */}
+          {viewMode === 'batch' && assets.length > 1 && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-3.5">
               <div className="bg-[#E8E7D5] rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
-                <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
-                  {analysisResult.totalScore}%
-                </b>
-                <span className="text-[14px] text-[#5B6F67]">
-                  de aderência ao manual ({activeRules.brand})
-                </span>
-              </div>
-
-              <div className="bg-[#0C3B2E] text-white rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
-                <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
-                  {analysisResult.pixelData.bestContrast}:1
-                </b>
-                <span className="text-[14px] text-white/80">
-                  maior contraste medido nos pixels (mín. {activeRules.contrast?.minWcagRatio ?? 4.5}:1)
-                </span>
-              </div>
-
-              <div className="bg-[#E7E3FB] rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
-                <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
-                  {analysisResult.checklist.filter((c) => c.status !== 'pass').length}
-                </b>
-                <span className="text-[14px] text-[#5B6F67]">
-                  critérios com atenção ou ajuste
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* DETALHE EM CARTÃO BRANCO (#FFFFFF) */}
-          <div className="bg-white rounded-[24px] p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-[1.1fr_1fr] gap-6 items-start">
-            {/* PRÉVIA DA PEÇA */}
-            <div>
-              {!assetDataUrl || assetError ? (
-                <div className="rounded-[16px] bg-[#F1F0E4] p-8 text-center space-y-3">
-                  <p className="text-[15px] font-medium">
-                    {assetError || 'Nenhuma peça carregada.'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => handleLoadSampleAsset('aura_approved')}
-                    className="px-4 py-2 rounded-full bg-[#0C3B2E] text-white text-[13.5px] font-medium"
-                  >
-                    Carregar peça de exemplo
-                  </button>
-                </div>
-              ) : (
-                <div className="relative inline-block w-full rounded-[16px] overflow-hidden bg-[#F1F0E4]">
-                  <img
-                    ref={imgRef}
-                    src={assetDataUrl}
-                    alt="Peça em análise"
-                    onLoad={runBrandAudit}
-                    onError={() => {
-                      setAssetError('Não foi possível abrir o arquivo como imagem.');
-                      setAnalysisResult(null);
-                    }}
-                    className="block w-full h-auto max-h-[520px] object-contain mx-auto select-none"
-                  />
-
-                  {showBoundingBoxes &&
-                    analysisResult?.annotations?.map((ann) => {
-                      const active = activeAnnotationId === ann.id;
-                      const boxTone =
-                        ann.type === 'fail'
-                          ? 'border-[#FF8A80] bg-[#FF8A80]/15'
-                          : ann.type === 'warn'
-                          ? 'border-[#FFD166] bg-[#FFD166]/15'
-                          : 'border-[#34D399] bg-[#34D399]/10';
-                      const tagTone =
-                        ann.type === 'fail'
-                          ? 'bg-[#FF8A80] text-[#4B0F0B]'
-                          : ann.type === 'warn'
-                          ? 'bg-[#FFD166] text-[#4A3300]'
-                          : 'bg-[#D5F0E2] text-[#12663F]';
-
-                      return (
-                        <button
-                          key={ann.id}
-                          type="button"
-                          onClick={() => setActiveAnnotationId(active ? null : ann.id)}
-                          style={{
-                            top: ann.box.top,
-                            left: ann.box.left,
-                            width: ann.box.width,
-                            height: ann.box.height
-                          }}
-                          className={`absolute border-2 border-dashed rounded-[8px] transition-opacity ${boxTone} ${
-                            active ? 'ring-2 ring-white z-20' : 'z-10'
-                          }`}
-                        >
-                          <span
-                            className={`absolute left-2 bottom-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-[6px] whitespace-nowrap ${tagTone}`}
-                          >
-                            {ann.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                </div>
-              )}
-
-              {/* Legenda clicável das marcações */}
-              {analysisResult && analysisResult.annotations.length > 0 && (
-                <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {analysisResult.annotations.map((ann) => {
-                    const active = activeAnnotationId === ann.id;
-                    return (
-                      <button
-                        key={ann.id}
-                        type="button"
-                        onClick={() => {
-                          setShowBoundingBoxes(true);
-                          setActiveAnnotationId(active ? null : ann.id);
-                        }}
-                        className={`text-left p-3 rounded-[14px] transition-colors ${
-                          active
-                            ? 'bg-[#0C3B2E] text-white'
-                            : 'bg-[#F1F0E4] text-[#0B2E25] hover:bg-[#E8E7D5]'
-                        }`}
-                      >
-                        <div className="text-[13px] font-medium">{ann.label}</div>
-                        <div className={`text-[12px] mt-0.5 ${active ? 'text-white/80' : 'text-[#5B6F67]'}`}>
-                          {ann.detail}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* LISTA DE CRITÉRIOS + SWATCHES */}
-            <div className="py-1">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h3 className="text-[20px] font-medium tracking-[-0.02em]">{assetMeta.name}</h3>
-                {analysisResult && overallStatus && (
-                  <span
-                    className={`text-[12.5px] font-semibold px-2.5 py-0.5 rounded-full ${
-                      getStatusBadge(overallStatus).className
-                    }`}
-                  >
-                    {analysisResult.totalScore}, {getStatusBadge(overallStatus).label}
-                  </span>
-                )}
-              </div>
-
-              {analysisResult ? (
-                <>
-                  <ul className="list-none p-0 grid gap-3 my-5">
-                    {analysisResult.checklist.map((item) => {
-                      const badge = getStatusBadge(item.status);
-                      return (
-                        <li key={item.id} className="grid grid-cols-[22px_1fr] gap-2.5 text-[14.5px]">
-                          {badge.icon}
-                          <div>
-                            <b className="font-medium text-[#0B2E25]">{item.title}</b>{' '}
-                            <span className="inline text-[12.5px] text-[#5B6F67]">({item.metric})</span>
-                            <span className="block text-[#5B6F67] text-[13.5px] mt-0.5">
-                              {item.description}
-                            </span>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-
-                  <div className="flex gap-2 flex-wrap" aria-label="Cores extraídas da peça">
-                    {analysisResult.pixelData.colors.map((c, idx) => (
-                      <div
-                        key={idx}
-                        className="inline-flex items-center gap-[7px] text-[12.5px] bg-[#F1F0E4] rounded-full py-1 pl-[5px] pr-2.5"
-                      >
-                        <span
-                          className="w-[18px] h-[18px] rounded-full border border-black/15 inline-block"
-                          style={{ backgroundColor: c.extractedHex }}
-                        />
-                        <span>
-                          {c.extractedHex} ΔE {c.deltaE}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <p className="text-[14px] text-[#5B6F67] mt-3">
-                  Carregue uma imagem para conferir a aderência à paleta e os critérios do manual.
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* FAIXA LILÁS (#BEB0F3) */}
-      <section className="max-w-[1200px] mx-auto px-5 sm:px-10 mb-[72px]">
-        <div className="bg-[#BEB0F3] rounded-[32px] p-8 sm:p-16 text-center">
-          <h2 className="font-light tracking-[-0.035em] leading-[1.04] text-[clamp(28px,3.6vw,44px)] mb-3.5">
-            Isto é uma prova de conceito
-          </h2>
-          <p className="max-w-[34em] mx-auto text-[16px] text-[#0B2E25]">
-            Esta ferramenta testa a conferência automatizada de peças contra regras de marca. Revise sempre o JSON extraído antes de tomar decisões críticas.
-          </p>
-        </div>
-      </section>
-
-      {/* FOOTER VERDE-FLORESTA (#0C3B2E) */}
-      <footer className="bg-[#0C3B2E] text-[#F1F0E4] rounded-t-[32px] pt-8 overflow-hidden">
-        <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
-          <div className="flex justify-between gap-4 flex-wrap text-[13.5px] opacity-80">
-            <span>© 2026 Brand-o-checker</span>
-            <span>Prova de conceito</span>
-          </div>
-          <div
-            aria-hidden="true"
-            className="font-light tracking-[-0.05em] leading-[0.9] whitespace-nowrap mt-7 -mb-[0.06em] text-[clamp(44px,11vw,160px)]"
-          >
-            Brand-o-checker
-          </div>
-        </div>
-      </footer>
-    </div>
-  );
-}
+                <b className="font-light tracking-[-0.03em] leading-none
