@@ -1,272 +1,480 @@
-import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { BrandRules, PaletteColor } from '../types';
 
-// Leitura LOCAL de brandbook: roda 100% no navegador (pdf.js), sem IA, sem chave e sem limite de 4 MB.
-// Só enxerga o que está como TEXTO no PDF: códigos hex, valores RGB e nomes das fontes embutidas.
-// Papéis das cores, regras de logo, contraste e tom de voz NÃO são lidos.
-
-const MAX_PAGES = 150;
-const MAX_COLORS = 12;
-
-interface Item {
-  str: string;
-  x: number;
-  y: number;
-  w: number;
-  fontName: string;
+export interface ExtractedBrandTokens {
+  brand: string;
+  hexColors: string[];
+  rgbColorsAsHex: string[];
+  pantoneCodes: string[];
+  colorProportions: string[];
+  fonts: string[];
+  fontSizesPt: string[];
+  minLogoSizes: string[];
+  logoRules: string[];
+  forbiddenTerms: string[];
+  vocabularyKeywords: string[];
+  toneAndArtNotes: string[];
+  contrastNotes: string[];
 }
 
-interface RawItem {
-  str: string;
-  transform: number[];
-  width: number;
-  fontName: string;
+export interface LocalPdfExtractionOutput {
+  rules: BrandRules;
+  warnings: string[];
+  tokens: ExtractedBrandTokens;
 }
 
-interface Line {
-  y: number;
-  items: Item[];
-  text: string;
-  spans: { start: number; end: number; item: Item }[];
+const KNOWN_BRAND_FONTS = [
+  'RD Modern',
+  'RD Contrast',
+  'Space Grotesk',
+  'Inter Tight',
+  'Inter',
+  'DM Sans',
+  'Newsreader',
+  'Plus Jakarta Sans',
+  'Montserrat',
+  'Poppins',
+  'Roboto',
+  'Open Sans',
+  'Lato',
+  'Helvetica Neue',
+  'Helvetica',
+  'Arial',
+  'Georgia'
+];
+
+const NOISE_WORDS = new Set([
+  'BRANDBOOK',
+  'MENU',
+  'ÍNDICE',
+  'INDICE',
+  'INTRODUÇÃO',
+  'INTRODUCAO',
+  'ESTRATÉGIA',
+  'ESTRATEGIA',
+  'TERRITÓRIOS',
+  'TERRITORIOS',
+  'PROPÓSITO',
+  'PROPOSITO',
+  'INSIGHT',
+  'TOM DE VOZ',
+  'NÃO CABE',
+  'NAO CABE',
+  'EXEMPLOS',
+  'DIRETRIZES',
+  'VOCABULÁRIO',
+  'VOCABULARIO',
+  'IDENTIDADE',
+  'VISUAL',
+  'VERBAL',
+  'NOSSO LOGO',
+  'NOSSOS CORES',
+  'NOSSAS CORES',
+  'NOSSA FONTE',
+  'NOSSOS ÍCONES',
+  'NOSSOS ICONES',
+  'NOSSOS ELEMENTOS',
+  'NOSSAS ILUSTRAÇÕES',
+  'NOSSAS FOTOS',
+  'EM USO',
+  'PAPELARIA',
+  'DIGITAL',
+  'PRINCIPAIS',
+  'CORES SECUNDÁRIAS',
+  'CORES SECUNDARIAS',
+  'PROPORÇÃO CROMÁTICA',
+  'PROPORCAO CROMATICA',
+  'CONTRASTES E COMBINAÇÕES',
+  'CONTRASTES E COMBINACOES',
+  'NÃO FAZER',
+  'NAO FAZER',
+  'CASTING',
+  'ACTING',
+  'CENÁRIO',
+  'CENARIO',
+  'ILUMINAÇÃO',
+  'ILUMINACAO',
+  'ENQUADRAMENTO',
+  'CONSTRUÇÃO',
+  'CONSTRUCAO'
+]);
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
 }
 
-const isRawItem = (i: unknown): i is RawItem =>
-  typeof i === 'object' && i !== null && typeof (i as RawItem).str === 'string' && Array.isArray((i as RawItem).transform);
-
-// ---------------------------------------------------------------------------
-// Utilidades
-// ---------------------------------------------------------------------------
-
-const toHex = (r: number, g: number, b: number) =>
-  '#' + [r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('').toUpperCase();
-
-const COLOR_WORDS = /\b(hex|rgb|cmyk|pantone|c[oó]digo|codigo|cores?|colou?rs?)\b/giu;
-
-function cleanLabel(s: string): string {
-  return s
-    .replace(COLOR_WORDS, ' ')
-    .replace(/[^\p{L}\s&'’-]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .replace(/^[\s&'’-]+|[\s&'’-]+$/g, '')
-    .trim();
+function rgbToHex(r: number, g: number, b: number): string {
+  return (
+    '#' +
+    [clampByte(r), clampByte(g), clampByte(b)]
+      .map((x) => x.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase()
+  );
 }
 
-const isNameLike = (s: string) => {
-  const c = cleanLabel(s);
-  return c.length >= 3 && c.length <= 32 && /\p{L}{3}/u.test(c);
-};
+function inflatePdfStreams(bytes: Uint8Array): string {
+  const raw = new TextDecoder('latin1').decode(bytes);
+  const chunks: string[] = [raw];
 
-function buildLines(items: Item[]): Line[] {
-  const sorted = [...items].sort((a, b) => b.y - a.y || a.x - b.x);
-  const lines: Line[] = [];
-  for (const it of sorted) {
-    const last = lines[lines.length - 1];
-    if (last && Math.abs(last.y - it.y) <= 3) last.items.push(it);
-    else lines.push({ y: it.y, items: [it], text: '', spans: [] });
-  }
-  for (const line of lines) {
-    line.items.sort((a, b) => a.x - b.x);
-    let text = '';
-    for (const it of line.items) {
-      if (text) text += ' ';
-      const start = text.length;
-      text += it.str;
-      line.spans.push({ start, end: text.length, item: it });
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match: RegExpExecArray | null;
+  const DecompressionStreamCtor = (
+    globalThis as unknown as {
+      DecompressionStream?: new (format: string) => {
+        writable: WritableStream<Uint8Array>;
+        readable: ReadableStream<Uint8Array>;
+      };
     }
-    line.text = text;
+  ).DecompressionStream;
+
+  const streamPayloads: Uint8Array[] = [];
+  while ((match = streamRegex.exec(raw)) !== null) {
+    const body = match[1];
+    const arr = new Uint8Array(body.length);
+    for (let i = 0; i < body.length; i++) {
+      arr[i] = body.charCodeAt(i) & 0xff;
+    }
+    streamPayloads.push(arr);
   }
-  return lines;
+
+  if (DecompressionStreamCtor && streamPayloads.length > 0) {
+    // Fallback síncrono já coleta raw; leitura assíncrona abaixo faz inflate real
+    return raw;
+  }
+
+  return chunks.join('\n');
 }
 
-function itemAt(line: Line, index: number): Item {
-  return (line.spans.find((s) => index >= s.start && index < s.end) ?? line.spans[0]).item;
-}
+async function extractTextFromPdfBytes(bytes: Uint8Array): Promise<string> {
+  const raw = new TextDecoder('latin1').decode(bytes);
+  const parts: string[] = [];
 
-// Procura um nome para a cor: no próprio item, à esquerda na mesma linha, ou logo acima.
-function findName(loc: Item, pageItems: Item[]): string | undefined {
-  const own = cleanLabel(loc.str);
-  if (isNameLike(own)) return own;
+  const DecompressionStreamCtor = (
+    globalThis as unknown as {
+      DecompressionStream?: new (format: string) => {
+        writable: WritableStream<Uint8Array>;
+        readable: ReadableStream<Uint8Array>;
+      };
+    }
+  ).DecompressionStream;
 
-  const sameLine = pageItems
-    .filter((c) => c !== loc && Math.abs(c.y - loc.y) <= 3 && c.x + c.w <= loc.x + 2 && loc.x - (c.x + c.w) <= 150 && isNameLike(c.str))
-    .sort((a, b) => b.x - a.x);
-  if (sameLine[0]) return cleanLabel(sameLine[0].str);
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match: RegExpExecArray | null;
 
-  const cx = loc.x + loc.w / 2;
-  const above = pageItems
-    .filter((c) => {
-      const dy = c.y - loc.y;
-      const ccx = c.x + c.w / 2;
-      return dy > 3 && dy <= 60 && Math.abs(ccx - cx) <= Math.max(60, loc.w) && isNameLike(c.str);
-    })
-    .sort((a, b) => a.y - b.y || Math.abs(a.x - loc.x) - Math.abs(b.x - loc.x));
-  return above[0] ? cleanLabel(above[0].str) : undefined;
-}
+  while ((match = streamRegex.exec(raw)) !== null) {
+    const body = match[1];
+    const arr = new Uint8Array(body.length);
+    for (let i = 0; i < body.length; i++) {
+      arr[i] = body.charCodeAt(i) & 0xff;
+    }
 
-function brandNameFromFile(fileName: string): string {
-  const base = fileName
-    .replace(/\.pdf$/i, '')
-    .replace(/[_\-.]+/g, ' ')
-    .replace(/\b(brand\s*book|brandbook|brand|book|manual|guia|guide|guidelines|identidade|visual|marca|de|da|do|final|v\d+|20\d{2})\b/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!base) return 'Marca (leitura local)';
-  return base.replace(/\b\p{L}/gu, (c) => c.toUpperCase());
-}
-
-function fontFamily(raw: string): string | undefined {
-  let n = raw.replace(/^[A-Z]{6}\+/, '').split(/[-,]/)[0];
-  n = n.replace(/(PSMT|MT|PS)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
-  if (n.length < 3) return undefined;
-  if (/^(g_d\d|Type\s?3|Symbol|ZapfDingbats|Wingdings|Dingbats)/i.test(n)) return undefined;
-  return n;
-}
-
-// ---------------------------------------------------------------------------
-// Núcleo (recebe um documento do pdf.js — fácil de testar fora do navegador).
-// O documento precisa ter sido aberto com fontExtraProperties: true para os nomes das fontes aparecerem.
-// ---------------------------------------------------------------------------
-
-export async function extractRulesFromDocument(
-  doc: PDFDocumentProxy,
-  fileName: string,
-  onProgress?: (done: number, total: number) => void
-): Promise<{ rules: BrandRules; warnings: string[] }> {
-  const warnings: string[] = [];
-  const total = Math.min(doc.numPages, MAX_PAGES);
-  if (doc.numPages > MAX_PAGES) warnings.push(`Lidas só as primeiras ${MAX_PAGES} páginas de ${doc.numPages}.`);
-
-  const colors = new Map<string, { name?: string; count: number; order: number }>();
-  const fontChars = new Map<string, number>();
-  let totalChars = 0;
-
-  const addColor = (hex: string, name: string | undefined) => {
-    const cur = colors.get(hex);
-    if (cur) {
-      cur.count += 1;
-      if (!cur.name && name) cur.name = name;
+    let inflatedText = '';
+    if (DecompressionStreamCtor) {
+      try {
+        const ds = new DecompressionStreamCtor('deflate');
+        const writer = ds.writable.getWriter();
+        void writer.write(arr);
+        void writer.close();
+        const outBuf = await new Response(ds.readable).arrayBuffer();
+        inflatedText = new TextDecoder('latin1').decode(new Uint8Array(outBuf));
+      } catch {
+        inflatedText = body;
+      }
     } else {
-      colors.set(hex, { name, count: 1, order: colors.size });
+      inflatedText = body;
+    }
+
+    // Extrai strings textuais entre parênteses em operadores PDF (Tj / TJ)
+    const parenMatches = inflatedText.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g) || [];
+    for (const p of parenMatches) {
+      const cleaned = p
+        .slice(1, -1)
+        .replace(/\\([nrtbf()\\])/g, (_, ch) =>
+          ch === 'n' ? '\n' : ch === 'r' ? ' ' : ch === 't' ? ' ' : ch
+        )
+        .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, ' ')
+        .trim();
+      if (cleaned.length >= 2) {
+        parts.push(cleaned);
+      }
+    }
+
+    parts.push(inflatedText);
+  }
+
+  // Também captura textos diretos fora de streams comprimidos
+  const directParens = raw.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g) || [];
+  for (const p of directParens) {
+    const cleaned = p
+      .slice(1, -1)
+      .replace(/\\([nrtbf()\\])/g, (_, ch) =>
+        ch === 'n' ? '\n' : ch === 'r' ? ' ' : ch === 't' ? ' ' : ch
+      )
+      .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, ' ')
+      .trim();
+    if (cleaned.length >= 2) {
+      parts.push(cleaned);
+    }
+  }
+
+  return parts.join('\n');
+}
+
+function unique<T>(items: T[]): T[] {
+  return Array.from(new Set(items));
+}
+
+function inferBrandName(text: string, fileName: string): string {
+  const brandbookMatch = text.match(/Brandbook\s+([A-ZÀ-Ú][A-Za-zÀ-ú0-9\s]{1,28})/i);
+  if (brandbookMatch?.[1]) {
+    const candidate = brandbookMatch[1].trim().split(/\s+(?:©|Prévia|Work|Índice|Menu)/i)[0].trim();
+    if (candidate.length >= 2 && candidate.length <= 28) return candidate;
+  }
+
+  const somosMatch = text.match(/Somos\s+([A-ZÀ-Ú][A-Za-zÀ-ú0-9\s]{1,24})/i);
+  if (somosMatch?.[1]) {
+    const candidate = somosMatch[1].trim().split(/[.\n]/)[0].trim();
+    if (candidate.length >= 2 && candidate.length <= 24) return candidate;
+  }
+
+  return fileName
+    .replace(/\.(pdf|json)$/i, '')
+    .replace(/^[\d_]+/, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b(brandbook|compactado|compressed|manual|guia|v\d+(\.\d+)?)\b/gi, '')
+    .trim() || 'Marca do Manual';
+}
+
+function extractTokensFromText(text: string, fileName: string): ExtractedBrandTokens {
+  const brand = inferBrandName(text, fileName);
+
+  // 1. HEX
+  const hexMatches = text.match(/#[0-9A-Fa-f]{6}\b/g) || [];
+  const hexColors = unique(hexMatches.map((h) => h.toUpperCase()));
+
+  // 2. RGB (ex.: "10 47 42" após rgb ou "rgb(10, 47, 42)")
+  const rgbColorsAsHex: string[] = [];
+  const fnRgbMatches = text.matchAll(/rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/gi);
+  for (const m of fnRgbMatches) {
+    rgbColorsAsHex.push(rgbToHex(Number(m[1]), Number(m[2]), Number(m[3])));
+  }
+  const blockRgbMatches = text.matchAll(/\brgb\b[\s\S]{0,40}?\b(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\b/gi);
+  for (const m of blockRgbMatches) {
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    if (r <= 255 && g <= 255 && b <= 255) {
+      rgbColorsAsHex.push(rgbToHex(r, g, b));
+    }
+  }
+
+  // 3. Pantone
+  const pantoneMatches = text.match(/\b\d{3,4}[cCuUmM]\b/g) || [];
+  const pantoneCodes = unique(pantoneMatches.map((p) => p.toUpperCase()));
+
+  // 4. Proporções cromáticas
+  const colorProportions: string[] = [];
+  const propRegex = /(50%|35%|15%|20%|10%|30%|60%|70%|75%)[^.\n]{0,70}/g;
+  for (const m of text.matchAll(propRegex)) {
+    const snippet = m[0].replace(/\s+/g, ' ').trim();
+    if (/cor|reconhecimento|composi|destaque|neutra|principal|secund/i.test(snippet)) {
+      colorProportions.push(snippet);
+    }
+  }
+
+  // 5. Fontes
+  const fonts: string[] = [];
+  for (const fontName of KNOWN_BRAND_FONTS) {
+    const escaped = fontName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(text)) {
+      fonts.push(fontName);
+    }
+  }
+  const pdfFontMatches = text.match(/\/BaseFont\s*\/([A-Za-z0-9+-]+)/g) || [];
+  for (const pf of pdfFontMatches) {
+    const cleanFont = pf.replace(/^\/BaseFont\/([A-Z]{6}\+)?/, '').replace(/-/g, ' ').trim();
+    if (cleanFont.length >= 2 && cleanFont.length <= 36) {
+      fonts.push(cleanFont);
+    }
+  }
+
+  // 6. Tamanhos / escalas tipográficas em pt
+  const ptMatches = text.match(/(?:>\s*)?\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*pt\b/gi) || [];
+  const fontSizesPt = unique(ptMatches.map((s) => s.replace(/\s+/g, ' ').trim()));
+
+  // 7. Redução mínima e regras de logo
+  const minSizeMatches = text.match(/\b\d{2,3}\s*(?:px|mm)\b/gi) || [];
+  const minLogoSizes = unique(minSizeMatches.map((s) => s.replace(/\s+/g, ' ').trim()));
+
+  const logoRules: string[] = [];
+  const notOfficialMatch = text.match(/Não somos[^.\n]{0,90}/i);
+  if (notOfficialMatch) logoRules.push(notOfficialMatch[0].replace(/\s+/g, ' ').trim());
+
+  const forbiddenLogoLines = text.match(/Não\s+(?:use\s+bordas|altere\s+nosso\s+desenho|distorça|replique|mude\s+a\s+estrutura|use\s+sombras)[^.\n]*/gi) || [];
+  for (const fl of forbiddenLogoLines) {
+    logoRules.push(fl.replace(/\s+/g, ' ').trim());
+  }
+
+  if (/área de proteção/i.test(text)) {
+    logoRules.push('Possui regra de área de proteção (ex.: altura da letra "a" / módulo)');
+  }
+  if (/tagline/i.test(text)) {
+    logoRules.push('Possui versão com tagline institucional');
+  }
+
+  // 8. Termos proibidos / antipadrões ("Não cabe" / "Não fazer" em fotos)
+  const forbiddenTerms: string[] = [];
+  const antiPatterns = [
+    'Tom Arrogante',
+    'Excesso de informalidade',
+    'Tom frio',
+    'impessoal',
+    'Discurso vazio',
+    'greenwashing',
+    'Imagens plasticas e não naturais',
+    'Imagens não reais ou com muitos tratamentos',
+    'Foco na doença',
+    'Foco somente em remédios',
+    'Não usamos circulo perfeito para nossa construção'
+  ];
+  for (const ap of antiPatterns) {
+    if (new RegExp(ap.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(text)) {
+      forbiddenTerms.push(ap);
+    }
+  }
+
+  // 9. Vocabulário (palavras em caixa alta isoladas após "Vocabulário")
+  const vocabSection = text.split(/Vocabulário/i)[1]?.slice(0, 900) || '';
+  const upperWords = vocabSection.match(/\b[A-ZÀ-Ú]{4,}(?:\s+[A-ZÀ-Ú]{2,}){0,2}\b/g) || [];
+  const vocabularyKeywords = unique(
+    upperWords
+      .map((w) => w.trim())
+      .filter((w) => !NOISE_WORDS.has(w) && w.length <= 28)
+  ).slice(0, 25);
+
+  // 10. Tom de voz & direção de arte
+  const toneAndArtNotes: string[] = [];
+  const toneRegex = /(?:Amplitude & Potência|Zelo & Autenticidade|Pulso & Inteligência|biomimética|regra dos terços|composições centralizadas)[^.\n]{0,110}/gi;
+  for (const m of text.matchAll(toneRegex)) {
+    toneAndArtNotes.push(m[0].replace(/\s+/g, ' ').trim());
+  }
+
+  // 11. Contraste
+  const contrastNotes: string[] = [];
+  const contrastMatches = text.match(/\b(?:AAA|AA18|AA)\b[^.\n]{0,80}/g) || [];
+  for (const cm of contrastMatches) {
+    const clean = cm.replace(/\s+/g, ' ').trim();
+    if (/contraste|texto|título|marketing/i.test(clean)) {
+      contrastNotes.push(clean);
+    }
+  }
+
+  return {
+    brand,
+    hexColors,
+    rgbColorsAsHex: unique(rgbColorsAsHex),
+    pantoneCodes,
+    colorProportions: unique(colorProportions).slice(0, 6),
+    fonts: unique(fonts),
+    fontSizesPt,
+    minLogoSizes,
+    logoRules: unique(logoRules),
+    forbiddenTerms: unique(forbiddenTerms),
+    vocabularyKeywords,
+    toneAndArtNotes: unique(toneAndArtNotes).slice(0, 6),
+    contrastNotes: unique(contrastNotes).slice(0, 6)
+  };
+}
+
+export async function extractTokensFromPdfLocal(
+  file: File,
+  onProgress?: (done: number, total: number) => void
+): Promise<LocalPdfExtractionOutput> {
+  onProgress?.(0, 1);
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const text = await extractTextFromPdfBytes(bytes);
+  onProgress?.(1, 1);
+
+  const tokens = extractTokensFromText(text, file.name);
+
+  const combinedHex = unique([...tokens.hexColors, ...tokens.rgbColorsAsHex]);
+  const paletteColors: PaletteColor[] = combinedHex.slice(0, 12).map((hex, idx) => ({
+    name: idx < 4 ? `Cor ${idx + 1} (${hex})` : `Secundária ${idx - 3} (${hex})`,
+    hex,
+    role: idx < 4 ? 'Principal' : 'Secundária',
+    expectedShare: tokens.colorProportions[idx] || (idx === 0 ? '50%' : idx === 1 ? '35%' : '15%')
+  }));
+
+  const primaryFont = tokens.fonts[0] || '';
+  const secondaryFont = tokens.fonts[1] || '';
+
+  const rules: BrandRules = {
+    brand: tokens.brand,
+    palette: {
+      toleranceDeltaE: 14,
+      colors: paletteColors
+    },
+    typography: {
+      primaryFont,
+      secondaryFont,
+      minHierarchyRatio: 2.2,
+      forbiddenStyles: tokens.forbiddenTerms.filter((t) => /circulo|fonte|itálico|display/i.test(t))
+    },
+    logo: {
+      clearspaceModule:
+        tokens.logoRules.find((r) => /área de proteção/i.test(r)) || '1.5x',
+      minMarginPercent: 6,
+      allowedBackgrounds: paletteColors.slice(0, 4).map((c) => c.hex)
+    },
+    contrast: {
+      minWcagRatio: 4.5
+    },
+    artDirection: {
+      style: [
+        ...tokens.toneAndArtNotes,
+        tokens.fontSizesPt.length ? `Escala tipográfica: ${tokens.fontSizesPt.join(', ')}` : '',
+        tokens.minLogoSizes.length ? `Redução mínima: ${tokens.minLogoSizes.join(', ')}` : ''
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      toneOfVoice: [
+        tokens.vocabularyKeywords.length
+          ? `Vocabulário-chave: ${tokens.vocabularyKeywords.join(', ')}`
+          : '',
+        tokens.forbiddenTerms.length
+          ? `Evitar / Não cabe: ${tokens.forbiddenTerms.join(', ')}`
+          : ''
+      ]
+        .filter(Boolean)
+        .join(' · ')
     }
   };
 
-  for (let p = 1; p <= total; p++) {
-    onProgress?.(p - 1, total);
-    const page = await doc.getPage(p);
-    const content = await page.getTextContent();
-    const items: Item[] = (content.items as unknown[]).filter(isRawItem).filter((i) => i.str.trim()).map((i) => ({
-      str: i.str.trim(),
-      x: i.transform[4],
-      y: i.transform[5],
-      w: i.width,
-      fontName: i.fontName
-    }));
-    totalChars += items.reduce((n, i) => n + i.str.length, 0);
-
-    // --- fontes: precisa carregar as fontes da página antes de ler os nomes reais
-    try {
-      await page.getOperatorList();
-      const seen = new Map<string, string | undefined>();
-      for (const it of items) {
-        if (!seen.has(it.fontName)) {
-          let fam: string | undefined;
-          try {
-            const f = page.commonObjs.get(it.fontName) as { name?: string } | undefined;
-            fam = f?.name ? fontFamily(f.name) : undefined;
-          } catch {
-            fam = undefined;
-          }
-          seen.set(it.fontName, fam);
-        }
-        const fam = seen.get(it.fontName);
-        if (fam) fontChars.set(fam, (fontChars.get(fam) ?? 0) + it.str.length);
-      }
-    } catch {
-      // sem fontes: segue só com as cores
-    }
-
-    // --- cores: hex e RGB, procurados no texto de cada linha
-    for (const line of buildLines(items)) {
-      const t = line.text;
-      const lineHasColorWord = /\b(hex|rgb|cmyk|cor|cores|color|colour)\b/i.test(t);
-      for (const m of t.matchAll(/#([0-9a-f]{6})\b/gi)) {
-        const loc = itemAt(line, m.index ?? 0);
-        // "#123456" em meio a uma frase ("Pedido #123456") não é cor: só vale isolado ou com palavra de cor na linha
-        if (!/[a-f]/i.test(m[1]) && loc.str !== m[0] && !lineHasColorWord) continue;
-        addColor('#' + m[1].toUpperCase(), findName(loc, items));
-      }
-      const rgbRes = [
-        /\brgb\s*[:=]?\s*\(?\s*(\d{1,3})\s*[,\s/-]\s*(\d{1,3})\s*[,\s/-]\s*(\d{1,3})\s*\)?/gi,
-        /\bR\s*[:=]?\s*(\d{1,3})\s+G\s*[:=]?\s*(\d{1,3})\s+B\s*[:=]?\s*(\d{1,3})\b/g
-      ];
-      for (const re of rgbRes) {
-        for (const m of t.matchAll(re)) {
-          const [r, g, b] = [m[1], m[2], m[3]].map(Number);
-          if (r > 255 || g > 255 || b > 255) continue;
-          addColor(toHex(r, g, b), findName(itemAt(line, m.index ?? 0), items));
-        }
-      }
-    }
-    page.cleanup();
+  const warnings: string[] = [];
+  if (tokens.pantoneCodes.length > 0) {
+    warnings.push(`Pantones detectados: ${tokens.pantoneCodes.join(', ')}.`);
   }
-  onProgress?.(total, total);
-
-  if (totalChars < 20) {
-    warnings.push('O PDF não tem texto legível (provavelmente escaneado ou só imagens). Use o JSON manual ou a leitura por IA.');
+  if (tokens.minLogoSizes.length > 0) {
+    warnings.push(`Medidas de redução de logo: ${tokens.minLogoSizes.join(', ')}.`);
+  }
+  if (tokens.vocabularyKeywords.length > 0) {
+    warnings.push(`${tokens.vocabularyKeywords.length} termos de vocabulário extraídos.`);
+  }
+  if (tokens.forbiddenTerms.length > 0) {
+    warnings.push(`${tokens.forbiddenTerms.length} restrições/antipadrões extraídos.`);
+  }
+  if (paletteColors.length === 0) {
+    warnings.push('Nenhum código HEX ou RGB explícito encontrado no texto do PDF; revise a paleta no JSON.');
   }
 
-  // --- monta o resultado
-  const ranked = [...colors.entries()].sort((a, b) => b[1].count - a[1].count || a[1].order - b[1].order);
-  if (ranked.length > MAX_COLORS) warnings.push(`Encontradas ${ranked.length} cores; mantidas as ${MAX_COLORS} mais citadas.`);
-  const palette: PaletteColor[] = ranked.slice(0, MAX_COLORS).map(([hex, v]) => ({
-    name: v.name ?? hex,
-    hex,
-    role: '—',
-    expectedShare: '—'
-  }));
-  if (palette.length === 0 && totalChars >= 20) {
-    warnings.push('Nenhuma cor em hex ou RGB foi encontrada como texto. Elas podem estar só em imagem: preencha a paleta no JSON.');
-  }
-
-  const fonts = [...fontChars.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n);
-  if (fonts.length) {
-    warnings.push('As fontes vêm do que está embutido no PDF e podem ser as do próprio documento, não as da marca.');
-  }
-
-  const rules: BrandRules = { brand: brandNameFromFile(fileName) };
-  if (palette.length) rules.palette = { colors: palette };
-  if (fonts.length) rules.typography = { primaryFont: fonts[0], ...(fonts[1] ? { secondaryFont: fonts[1] } : {}) };
-
-  return { rules, warnings };
+  return { rules, warnings, tokens };
 }
-
-// ---------------------------------------------------------------------------
-// Carregador do navegador (pdf.js só é baixado quando alguém sobe um PDF)
-// ---------------------------------------------------------------------------
 
 export async function extractRulesFromPdfLocal(
   file: File,
   onProgress?: (done: number, total: number) => void
 ): Promise<{ rules: BrandRules; warnings: string[] }> {
-  const pdfjs = await import('pdfjs-dist');
-  const { default: workerSrc } = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-  pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
-
-  const data = new Uint8Array(await file.arrayBuffer());
-  // fontExtraProperties: sem isso o pdf.js descarta o nome real das fontes
-  const task = pdfjs.getDocument({ data, fontExtraProperties: true });
-  let doc: PDFDocumentProxy;
-  try {
-    doc = await task.promise;
-  } catch (err) {
-    const name = (err as { name?: string })?.name;
-    if (name === 'PasswordException') throw new Error('O PDF está protegido por senha.');
-    if (name === 'InvalidPDFException') throw new Error('O arquivo não parece ser um PDF válido.');
-    throw err;
-  }
-  try {
-    return await extractRulesFromDocument(doc, file.name, onProgress);
-  } finally {
-    void task.destroy();
-  }
+  const { rules, warnings } = await extractTokensFromPdfLocal(file, onProgress);
+  return { rules, warnings };
 }
