@@ -1,21 +1,8 @@
 import { useState } from 'react';
 import type { DragEvent, KeyboardEvent, ReactNode } from 'react';
-import { RefreshCw, AlertCircle, UploadCloud } from 'lucide-react';
+import { RefreshCw, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 type Tone = 'emerald' | 'sky';
-
-const TONES: Record<Tone, { idle: string; drag: string; badge: string }> = {
-  emerald: {
-    idle: 'border-slate-200/90 bg-slate-50/70 hover:bg-emerald-50/40 hover:border-emerald-300',
-    drag: 'border-emerald-400 bg-emerald-50/80 ring-4 ring-emerald-500/10',
-    badge: 'bg-emerald-500/10 text-emerald-700'
-  },
-  sky: {
-    idle: 'border-slate-200/90 bg-slate-50/70 hover:bg-blue-50/40 hover:border-blue-300',
-    drag: 'border-blue-400 bg-blue-50/80 ring-4 ring-blue-500/10',
-    badge: 'bg-blue-500/10 text-blue-700'
-  }
-};
 
 interface UploadDropzoneProps {
   icon: ReactNode;
@@ -28,6 +15,7 @@ interface UploadDropzoneProps {
   onBrowse: () => void;
   busy?: boolean;
   busyLabel?: string;
+  loadedLabel?: string | null;
 }
 
 export default function UploadDropzone({
@@ -40,11 +28,13 @@ export default function UploadDropzone({
   onFile,
   onBrowse,
   busy = false,
-  busyLabel = 'Lendo arquivo...'
+  busyLabel = 'Lendo arquivo…',
+  loadedLabel = null
 }: UploadDropzoneProps) {
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const t = TONES[tone];
+
+  const surfaceClass = tone === 'emerald' ? 'bg-[#E7E3FB]' : 'bg-[#D3E7F7]';
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -89,33 +79,51 @@ export default function UploadDropzone({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
       }}
       onDrop={handleDrop}
-      className={`rounded-xl border border-dashed px-4 py-3.5 flex items-center gap-3.5 text-left transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
+      className={`w-full rounded-[20px] border-[1.5px] p-5 text-left transition-all duration-200 ${surfaceClass} ${
         busy
-          ? 'border-slate-200 bg-slate-50 cursor-wait'
-          : `cursor-pointer ${dragging ? t.drag : t.idle}`
+          ? 'border-[#0B2E25]/40 opacity-80 cursor-wait'
+          : dragging
+          ? 'border-[#0B2E25] -translate-y-0.5'
+          : loadedLabel
+          ? 'border-solid border-[#0C3B2E] hover:-translate-y-0.5 cursor-pointer'
+          : 'border-dashed border-[#0B2E25]/30 hover:border-[#0B2E25] hover:-translate-y-0.5 cursor-pointer'
       }`}
     >
-      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${t.badge}`}>
-        {busy ? <RefreshCw size={17} className="animate-spin" /> : icon || <UploadCloud size={17} />}
-      </div>
-
-      <div className="min-w-0 flex-1">
-        <div className="text-xs font-semibold text-slate-800">
-          {busy ? busyLabel : dragging ? 'Solte o arquivo para enviar' : title}
+      <div className="flex items-center gap-3">
+        <div className="w-[42px] h-[42px] rounded-[12px] bg-white text-[#0B2E25] flex items-center justify-center shrink-0">
+          {busy ? <RefreshCw size={18} className="animate-spin" /> : icon}
         </div>
-        {!busy && <div className="text-[11px] text-slate-500 mt-0.5 truncate">{hint}</div>}
-        {error && !busy && (
-          <div className="mt-1 flex items-center gap-1 text-[11px] text-rose-600 font-medium">
-            <AlertCircle size={12} className="shrink-0" />
-            <span>{error}</span>
+        <div className="min-w-0">
+          <div className="text-[19px] font-medium tracking-[-0.02em] leading-[1.2] text-[#0B2E25]">
+            {busy ? busyLabel : dragging ? 'Solte o arquivo aqui' : title}
           </div>
-        )}
+          <div className="text-[13px] text-[#5B6F67] mt-0.5 truncate">{hint}</div>
+        </div>
       </div>
 
       {!busy && (
-        <span className="text-[11px] font-medium text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200/80 shadow-[var(--shadow-pill)] shrink-0">
-          Selecionar
-        </span>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {loadedLabel ? (
+            <>
+              <CheckCircle2 size={17} className="text-[#12663F] shrink-0" />
+              <span className="bg-white rounded-full px-3 py-1 text-[12.5px] text-[#0B2E25] truncate max-w-full">
+                {loadedLabel}
+              </span>
+              <span className="text-[12.5px] text-[#5B6F67]">· clique para trocar</span>
+            </>
+          ) : (
+            <span className="text-[14px] text-[#5B6F67]">
+              Clique para escolher ou arraste o arquivo aqui.
+            </span>
+          )}
+        </div>
+      )}
+
+      {error && !busy && (
+        <div className="mt-2 flex items-center gap-1.5 text-[12.5px] text-[#8C2620] font-medium">
+          <AlertTriangle size={14} className="shrink-0" />
+          <span>{error}</span>
+        </div>
       )}
     </div>
   );
