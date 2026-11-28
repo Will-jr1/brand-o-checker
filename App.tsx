@@ -19,7 +19,6 @@ import type {
   PaletteColor,
   BrandRules,
   PresetManual,
-  PixelData,
   TypographyAnalysis,
   Annotation,
   ChecklistItem,
@@ -512,12 +511,12 @@ function evaluateImageElement(
     ? 'Logo detectada'
     : isDeviantSample
     ? 'Logo não detectada'
-    : 'Não verificada (local)';
+    : 'Não verificada no modo local';
   const logoDescription = hasKnownLogoInSample
     ? `Assinatura institucional identificada na peça com margem de respiro dentro do padrão (${rules.logo?.clearspaceModule || '1.5x'}).`
     : isDeviantSample
-    ? `Nenhuma logo da marca foi detectada na peça. Para checar presença e posição exata em qualquer imagem, use a análise visual por IA.`
-    : `A leitura local de pixels não identifica automaticamente a presença da logo em uploads livres. Ative a leitura por IA no manual para inspeção semântica.`;
+    ? 'Nenhuma logo da marca foi detectada na peça.'
+    : 'A leitura local de pixels não identifica automaticamente a presença da logo em imagens enviadas.';
 
   const logoScoreForPillar = hasKnownLogoInSample ? 96 : isDeviantSample ? 30 : 75;
   const criticalScore = Math.round(colorScore * 0.65 + logoScoreForPillar * 0.35);
@@ -542,7 +541,7 @@ function evaluateImageElement(
         confidence: 65,
         matchStatus: 'warn',
         hierarchyRatio: `Mín. ${rules.typography?.minHierarchyRatio || 2.2}x no manual`,
-        note: `Em uploads livres no modo local, o sistema não lê o nome exato da fonte rasterizada — confira manualmente ou conecte OCR/IA.`
+        note: 'Em imagens enviadas no modo local, o sistema não identifica automaticamente o nome da fonte ou o estilo tipográfico.'
       }
     : {
         detectedStyle: `${rules.typography?.primaryFont} (Geométrica / Estrutural)`,
@@ -566,9 +565,12 @@ function evaluateImageElement(
     criticalScore * 0.4 + structuralScore * 0.35 + aestheticScore * 0.25
   );
 
-  // Pins reais ancorados onde cada cor foi encontrada na imagem
   const annotations: Annotation[] = pixelData.colors.slice(0, 4).map((c, idx) => {
-    const type: Status = c.isCompliant ? 'pass' : c.deltaE > toleranceDeltaE * 1.5 ? 'fail' : 'warn';
+    const type: Status = c.isCompliant
+      ? 'pass'
+      : c.deltaE > toleranceDeltaE * 1.5
+      ? 'fail'
+      : 'warn';
     return {
       id: `pin-color-${idx}`,
       type,
@@ -1042,7 +1044,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F1F0E4] text-[#0B2E25]">
-      {/* NAV */}
       <nav>
         <div className="max-w-[1200px] mx-auto px-5 sm:px-10 h-20 flex items-center justify-between gap-4">
           <a href="#" className="inline-flex items-center gap-2.5 font-semibold tracking-[-0.02em] text-[#0B2E25]">
@@ -1092,7 +1093,6 @@ export default function App() {
         </div>
       </nav>
 
-      {/* EDITOR DE REGRAS JSON */}
       {showJsonDrawer && (
         <div className="border-y border-[#D9D8C6] bg-[#E8E7D5]">
           <div className="max-w-[1200px] mx-auto px-5 sm:px-10 py-5">
@@ -1126,7 +1126,6 @@ export default function App() {
         </div>
       )}
 
-      {/* HERO + CARD DE ENVIO */}
       <main className="max-w-[1200px] mx-auto px-5 sm:px-10">
         <section
           id="enviar"
@@ -1171,7 +1170,6 @@ export default function App() {
             </p>
           </div>
 
-          {/* CARD EM AREIA (#E8E7D5) */}
           <div className="bg-[#E8E7D5] rounded-[28px] p-5 sm:p-6 grid gap-3.5">
             <div className="flex items-center justify-between gap-2 px-1.5 pt-1">
               <h2 className="text-[22px] font-medium tracking-[-0.02em]">Seus arquivos</h2>
@@ -1267,7 +1265,6 @@ export default function App() {
               className="hidden"
             />
 
-            {/* Exemplos rápidos (1 peça ou lote) */}
             <div className="flex flex-wrap items-center gap-2 px-1">
               <span className="text-[12px] text-[#5B6F67]">Exemplos:</span>
               <button
@@ -1334,7 +1331,6 @@ export default function App() {
         </section>
       </main>
 
-      {/* DIAGNÓSTICO */}
       <section id="diagnostico" className="border-t border-[#D9D8C6] pt-[72px] pb-20">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
           <div className="flex justify-between items-end gap-5 flex-wrap mb-7">
@@ -1411,7 +1407,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* 3 CARDS DE RESUMO DO LOTE */}
           {viewMode === 'batch' && assets.length > 1 && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-3.5">
               <div className="bg-[#E8E7D5] rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
@@ -1441,7 +1436,6 @@ export default function App() {
             </div>
           )}
 
-          {/* WORKSPACE: LISTA LATERAL (NO LOTE) + DETALHE DA PEÇA SELECIONADA */}
           <div
             className={`grid gap-3.5 items-start ${
               viewMode === 'batch' && assets.length > 1
@@ -1490,9 +1484,7 @@ export default function App() {
               </div>
             )}
 
-            {/* DETALHE EM CARTÃO BRANCO (#FFFFFF) */}
             <div className="bg-white rounded-[24px] p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-[1.1fr_1fr] gap-6 items-start">
-              {/* PRÉVIA DA PEÇA COM PINS REAIS DE COR */}
               <div>
                 {!activeAsset?.dataUrl || activeAsset?.error ? (
                   <div className="rounded-[16px] bg-[#F1F0E4] p-8 text-center space-y-3">
@@ -1579,7 +1571,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* LISTA DE CRITÉRIOS + SWATCHES */}
               <div className="py-1">
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <h3 className="text-[20px] font-medium tracking-[-0.02em]">
@@ -1648,7 +1639,6 @@ export default function App() {
         </div>
       </section>
 
-      {/* FAIXA LILÁS (#BEB0F3) */}
       <section className="max-w-[1200px] mx-auto px-5 sm:px-10 mb-[72px]">
         <div className="bg-[#BEB0F3] rounded-[32px] p-8 sm:p-16 text-center">
           <h2 className="font-light tracking-[-0.035em] leading-[1.04] text-[clamp(28px,3.6vw,44px)] mb-3.5">
@@ -1660,7 +1650,6 @@ export default function App() {
         </div>
       </section>
 
-      {/* FOOTER VERDE-FLORESTA (#0C3B2E) */}
       <footer className="bg-[#0C3B2E] text-[#F1F0E4] rounded-t-[32px] pt-8 overflow-hidden">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
           <div className="flex justify-between gap-4 flex-wrap text-[13.5px] opacity-80">
