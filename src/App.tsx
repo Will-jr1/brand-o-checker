@@ -26,6 +26,7 @@ import type {
 } from './types';
 import { extractRulesFromPdfLocal } from './lib/pdfLocal';
 import UploadDropzone from './components/UploadDropzone';
+import DeviationViewer from './components/DeviationViewer';
 
 interface BatchAssetItem {
   id: string;
@@ -1401,13 +1402,12 @@ export default function App() {
                         </p>
                       </div>
                     ) : (
-                      <div className="relative inline-block w-full rounded-[16px] overflow-hidden bg-[#F1F0E4]">
-                        <img
-                          src={activeAsset.dataUrl}
-                          alt={activeAsset.name}
-                          className="block w-full h-auto max-h-[520px] object-contain mx-auto select-none"
-                        />
-
+                      <DeviationViewer
+                        src={activeAsset.dataUrl}
+                        alt={activeAsset.name}
+                        palette={activeRules.palette?.colors ?? []}
+                        toleranceDeltaE={activeRules.palette?.toleranceDeltaE ?? 14}
+                      >
                         {showBoundingBoxes &&
                           activeResult?.annotations?.map((ann) => {
                             const active = activeAnnotationId === ann.id;
@@ -1436,7 +1436,7 @@ export default function App() {
                               </button>
                             );
                           })}
-                      </div>
+                      </DeviationViewer>
                     )}
 
                     {activeResult && activeResult.annotations.length > 0 && (
