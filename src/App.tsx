@@ -11,7 +11,8 @@ import {
   ArrowRight,
   Code2,
   MapPin,
-  Upload
+  Upload,
+  Globe
 } from 'lucide-react';
 import type {
   Status,
@@ -348,8 +349,8 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
     matchStatus: 'warn',
     hierarchyRatio: `Mín. ${rules.typography?.minHierarchyRatio || 2.0}x no manual`,
     note: rules.typography?.primaryFont
-      ? `Manual pede ${rules.typography.primaryFont}. No modo local sem OCR, a família tipográfica em imagem não é lida automaticamente.`
-      : 'Nenhuma fonte definida no manual e sem leitura automática de glifo no modo local.'
+      ? `Manual / DS pede ${rules.typography.primaryFont}. No modo local sem OCR, a família tipográfica em imagem não é lida automaticamente.`
+      : 'Nenhuma fonte definida no manual/DS e sem leitura automática de glifo no modo local.'
   };
 
   const structuralScore = Math.round(75 * 0.45 + contrastScore * 0.55);
@@ -375,7 +376,7 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
         ? `${c.extractedHex} · ΔE ${c.deltaE}`
         : `${c.extractedHex} (${c.percentage}%)`,
       detail: !hasPaletteRules
-        ? `Cor extraída ocupando ${c.percentage}% da área. Adicione cores no manual para calcular Delta-E.`
+        ? `Cor extraída ocupando ${c.percentage}% da área. Adicione cores nas regras para calcular Delta-E.`
         : c.isCompliant
         ? `Dentro da tolerância (≤ ${toleranceDeltaE}) para ${c.closestOfficial.name} (${c.closestOfficial.hex}). Ocupa ${c.percentage}% da área.`
         : `Desvio em relação a ${c.closestOfficial.name} (${c.closestOfficial.hex}). Ocupa ${c.percentage}% da área.`,
@@ -402,9 +403,9 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
         : colorScore >= 60
         ? 'warn'
         : 'fail',
-      metric: hasPaletteRules ? `${colorScore}% aderente` : 'Manual sem paleta definida',
+      metric: hasPaletteRules ? `${colorScore}% aderente` : 'Sem paleta definida',
       description: !hasPaletteRules
-        ? 'O manual carregado não possui códigos hex na paleta. Edite o JSON para incluir as cores oficiais.'
+        ? 'A fonte carregada não possui códigos hex na paleta. Edite o JSON para incluir as cores oficiais.'
         : offBrandColor
         ? `Detectado ${offBrandColor.extractedHex} (${offBrandColor.percentage}% da área) com Delta-E ${offBrandColor.deltaE} vs. ${offBrandColor.closestOfficial.hex}.`
         : `Cores dominantes dentro do limite Delta-E ≤ ${toleranceDeltaE} para ${officialPalette
@@ -446,11 +447,11 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
       metric:
         rules.artDirection?.style || rules.artDirection?.toneOfVoice
           ? 'Diretriz registrada'
-          : 'Sem diretriz no manual',
+          : 'Sem diretriz registrada',
       description:
         rules.artDirection?.style ||
         rules.artDirection?.toneOfVoice ||
-        'Nenhuma diretriz verbal ou de direção de arte encontrada no manual.'
+        'Nenhuma diretriz verbal ou de direção de arte encontrada.'
     }
   ];
 
@@ -537,7 +538,37 @@ async function extractRulesFromPdf(file: File): Promise<{ rules: BrandRules; war
   return { rules: data.rules, warnings: data.warnings ?? [] };
 }
 
+async function extractRulesFromDesignSystemUrl(
+  url: string
+): Promise<{ rules: BrandRules; warnings: string[] }> {
+  const res = await fetch('/api/extract-ds-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url })
+  });
+
+  let data: { rules?: BrandRules; warnings?: string[]; error?: string; detail?: string } | null = null;
+  try {
+    data = await res.json();
+  } catch {
+    // resposta não-JSON
+  }
+
+  if (res.status === 404 && !data) {
+    throw new Error(
+      'Endpoint /api/extract-ds-url não encontrado. Em desenvolvimento local use `vercel dev` em vez de `npm run dev`.'
+    );
+  }
+  if (!res.ok || !data?.rules) {
+    const base = data?.error || `Falha ao ler URL (HTTP ${res.status}).`;
+    throw new Error(data?.detail ? `${base} Detalhe: ${data.detail}` : base);
+  }
+  return { rules: data.rules, warnings: data.warnings ?? [] };
+}
+
 export default function App() {
+  const [sourceType, setSourceType] = useState<'file' | 'url'>('file');
+  const [dsUrlInput, setDsUrlInput] = useState('');
   const [manualLoaded, setManualLoaded] = useState(false);
   const [customManualName, setCustomManualName] = useState<string | null>(null);
   const [rulesJsonText, setRulesJsonText] = useState(() =>
@@ -665,8 +696,33 @@ export default function App() {
       setShowJsonDrawer(true);
       const intro = useAiReading
         ? 'Regras extraídas por IA. Revise o JSON antes de confiar no score.'
-        : 'Leitura local: só cores (hex/RGB) e fontes embutidas. Nomes das cores são palpite; papéis, logo, contraste e tom de voz não são lidos. Revise o JSON.';
+        : 'Leitura local concluída. Revise os tokens extraídos no JSON antes de analisar.';
       setManualStatus({ state: 'ok', message: [intro, ...warnings].join(' ') });
+    } catch (err) {
+      setManualStatus({ state: 'error', message: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const handleReadDesignSystemUrl = async () => {
+    const trimmed = dsUrlInput.trim();
+    if (!trimmed) return;
+    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    setDsUrlInput(normalized);
+
+    setManualStatus({
+      state: 'loading',
+      message: `Vasculhando Design System em ${normalized}…`
+    });
+    try {
+      const { rules, warnings } = await extractRulesFromDesignSystemUrl(normalized);
+      setCustomManualName(normalized);
+      setManualLoaded(true);
+      setRulesJsonText(JSON.stringify(rules, null, 2));
+      setShowJsonDrawer(true);
+      setManualStatus({
+        state: 'ok',
+        message: ['Tokens extraídos da URL pública. Revise o JSON se precisar ajustar.', ...warnings].join(' ')
+      });
     } catch (err) {
       setManualStatus({ state: 'error', message: err instanceof Error ? err.message : String(err) });
     }
@@ -707,6 +763,7 @@ export default function App() {
   const handleReset = () => {
     setManualLoaded(false);
     setCustomManualName(null);
+    setDsUrlInput('');
     setRulesJsonText(JSON.stringify(EMPTY_BRAND_RULES, null, 2));
     setJsonError(null);
     setManualStatus({ state: 'idle', message: '' });
@@ -741,7 +798,7 @@ export default function App() {
         : [];
     if (targets.length === 0) return;
 
-    const brandLabel = activeRules.brand || customManualName || 'Manual carregado';
+    const brandLabel = activeRules.brand || customManualName || 'Manual / DS carregado';
     const statusText = (score: number) =>
       score >= 85 ? 'aprovada' : score >= 65 ? 'precisa de ajustes' : 'reprovada';
 
@@ -752,7 +809,7 @@ export default function App() {
             const r = item.result!;
             return [
               `## 🔍 Brand-o-checker Audit Report`,
-              `- **Marca / Manual:** ${brandLabel}`,
+              `- **Marca / Design System:** ${brandLabel}`,
               `- **Peça Analisada:** ${item.name} (${r.pixelData.dimensions.width}×${r.pixelData.dimensions.height}px)`,
               `- **Brand Score:** **${r.totalScore}%** (${statusText(r.totalScore)})`,
               ``,
@@ -830,16 +887,16 @@ export default function App() {
       return `Analisando ${assets.length} ${assets.length === 1 ? 'peça' : 'peças'}…`;
     }
     if (!manualLoaded && assets.length === 0) {
-      return 'Envie o manual e ao menos uma peça para continuar.';
+      return 'Envie o manual (ou URL do DS) e ao menos uma peça.';
     }
     if (!manualLoaded) {
-      return 'Falta enviar o manual de marca.';
+      return 'Falta carregar o manual ou ler a URL do Design System.';
     }
     if (assets.length === 0) {
       return 'Falta enviar ao menos uma peça.';
     }
     if (jsonError) {
-      return 'Corrija o JSON do manual para analisar.';
+      return 'Corrija o JSON das regras para analisar.';
     }
     return `Tudo certo. Pronto para analisar ${assets.length} ${assets.length === 1 ? 'peça' : 'peças'}.`;
   }, [isAnalyzing, manualLoaded, assets.length, jsonError]);
@@ -900,7 +957,7 @@ export default function App() {
           <div className="max-w-[1200px] mx-auto px-5 sm:px-10 py-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
               <span className="text-[14px] font-medium text-[#0B2E25]">
-                Regras do manual em JSON (edite ou cole suas diretrizes)
+                Regras do manual / Design System em JSON
               </span>
               <div className="flex items-center gap-3 text-[13px]">
                 {jsonError ? (
@@ -950,7 +1007,7 @@ export default function App() {
             </h1>
 
             <p className="mt-6 mb-8 max-w-[34em] text-[#5B6F67] text-[17px]">
-              Envie o manual e as imagens. O sistema compara as cores de cada peça com a paleta oficial, mede o contraste de leitura e devolve um diagnóstico por peça. Aceita várias peças de uma vez.
+              Envie o manual (PDF/JSON) ou cole a URL pública do seu Design System, suba as peças e receba um diagnóstico de aderência cromática e contraste.
             </p>
 
             <ol className="list-none p-0 m-0 grid gap-3 mb-7">
@@ -958,7 +1015,7 @@ export default function App() {
                 <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
                   1
                 </span>
-                <span>Envie o manual de marca em PDF ou JSON.</span>
+                <span>Envie o manual (PDF/JSON) ou informe a URL do Design System.</span>
               </li>
               <li className="flex items-center gap-3.5 text-[16px]">
                 <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
@@ -993,36 +1050,110 @@ export default function App() {
               )}
             </div>
 
-            <UploadDropzone
-              tone="emerald"
-              icon={<FileText size={19} />}
-              title="Manual de marca"
-              hint="PDF ou JSON, um arquivo"
-              accept={isManualFile}
-              rejectMessage="Formato não suportado. Envie um .pdf ou .json."
-              onFile={(f) => void processManualFile(f)}
-              onBrowse={() => manualInputRef.current?.click()}
-              busy={manualStatus.state === 'loading'}
-              busyLabel={manualStatus.message}
-              loadedLabel={customManualName}
-            />
-            <input
-              ref={manualInputRef}
-              type="file"
-              accept=".pdf,.json"
-              onChange={handleManualFileUpload}
-              className="hidden"
-            />
+            {/* SELETOR DE FONTE: ARQUIVO VS URL DO DESIGN SYSTEM */}
+            <div className="inline-flex bg-[#dcdbc6] rounded-full p-1 w-fit" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sourceType === 'file'}
+                onClick={() => setSourceType('file')}
+                className={`px-3.5 py-1 rounded-full text-[12.5px] font-medium transition-colors ${
+                  sourceType === 'file' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67] hover:text-[#0B2E25]'
+                }`}
+              >
+                Arquivo (PDF / JSON)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sourceType === 'url'}
+                onClick={() => setSourceType('url')}
+                className={`px-3.5 py-1 rounded-full text-[12.5px] font-medium transition-colors ${
+                  sourceType === 'url' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67] hover:text-[#0B2E25]'
+                }`}
+              >
+                URL do Design System
+              </button>
+            </div>
 
-            <label className="flex items-center gap-2 px-2 text-[12.5px] text-[#5B6F67] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={useAiReading}
-                onChange={(e) => setUseAiReading(e.target.checked)}
-                className="accent-[#0C3B2E] rounded"
-              />
-              <span>Usar leitura de PDF por IA (sem marcar: leitura local gratuita de cores e fontes)</span>
-            </label>
+            {sourceType === 'file' ? (
+              <>
+                <UploadDropzone
+                  tone="emerald"
+                  icon={<FileText size={19} />}
+                  title="Manual de marca"
+                  hint="PDF ou JSON, um arquivo"
+                  accept={isManualFile}
+                  rejectMessage="Formato não suportado. Envie um .pdf ou .json."
+                  onFile={(f) => void processManualFile(f)}
+                  onBrowse={() => manualInputRef.current?.click()}
+                  busy={manualStatus.state === 'loading'}
+                  busyLabel={manualStatus.message}
+                  loadedLabel={customManualName}
+                />
+                <input
+                  ref={manualInputRef}
+                  type="file"
+                  accept=".pdf,.json"
+                  onChange={handleManualFileUpload}
+                  className="hidden"
+                />
+
+                <label className="flex items-center gap-2 px-2 text-[12.5px] text-[#5B6F67] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={useAiReading}
+                    onChange={(e) => setUseAiReading(e.target.checked)}
+                    className="accent-[#0C3B2E] rounded"
+                  />
+                  <span>Usar leitura de PDF por IA (sem marcar: leitura local gratuita de tokens)</span>
+                </label>
+              </>
+            ) : (
+              <div className="bg-white rounded-[20px] p-4 grid gap-2.5 border border-[#0C3B2E]/15">
+                <div className="flex items-center gap-2 text-[14.5px] font-medium text-[#0B2E25]">
+                  <span className="w-8 h-8 rounded-xl bg-[#D5F0E2] text-[#0C3B2E] grid place-items-center shrink-0">
+                    <Globe size={17} />
+                  </span>
+                  <div>
+                    <div>URL pública do Design System</div>
+                    <div className="text-[12px] font-normal text-[#5B6F67]">
+                      Lê variáveis CSS, tokens JSON, cores e fontes de páginas públicas
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={dsUrlInput}
+                    onChange={(e) => setDsUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleReadDesignSystemUrl();
+                      }
+                    }}
+                    placeholder="https://designsystem.suamarca.com.br"
+                    className="flex-1 min-w-0 bg-[#F1F0E4] text-[#0B2E25] placeholder:text-[#5B6F67]/70 px-3.5 py-2 rounded-full text-[13.5px] border border-[#0B2E25]/15 focus:outline-none focus:border-[#0C3B2E]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleReadDesignSystemUrl()}
+                    disabled={!dsUrlInput.trim() || manualStatus.state === 'loading'}
+                    className="px-4 py-2 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium hover:bg-[#0f4a39] transition-colors disabled:opacity-40 shrink-0"
+                  >
+                    {manualStatus.state === 'loading' ? 'Lendo…' : 'Ler URL'}
+                  </button>
+                </div>
+
+                {manualLoaded && customManualName && (
+                  <div className="text-[12px] text-[#12663F] font-medium truncate">
+                    Carregado: {customManualName}
+                  </div>
+                )}
+              </div>
+            )}
 
             {manualStatus.state !== 'idle' && manualStatus.state !== 'loading' && (
               <div
@@ -1168,7 +1299,7 @@ export default function App() {
                 Nenhuma peça analisada ainda
               </h3>
               <p className="text-[15px] text-[#5B6F67] max-w-[34em] mx-auto mt-2 mb-7">
-                Suba o manual de marca e uma ou mais imagens acima, depois clique em{' '}
+                Suba o manual de marca ou informe a URL do Design System acima, adicione as imagens e clique em{' '}
                 <strong className="font-medium text-[#0B2E25]">Analisar</strong> para ver o cálculo de Delta-E, contraste WCAG e os pins de cor sobre cada peça.
               </p>
               <a
@@ -1197,7 +1328,7 @@ export default function App() {
                       {batchSummary.avgScore}%
                     </b>
                     <span className="text-[14px] text-white/80">
-                      de aderência média ao manual
+                      de aderência média
                       {activeRules.brand ? ` (${activeRules.brand})` : ''}
                     </span>
                   </div>

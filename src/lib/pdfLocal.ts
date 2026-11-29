@@ -1,4 +1,6 @@
 import type { BrandRules, PaletteColor } from '../types';
+import { findColorBlocks } from './colorBlocks';
+import type { ColorBlock } from './colorBlocks';
 
 export interface ExtractedBrandTokens {
   brand: string;
@@ -20,6 +22,7 @@ export interface LocalPdfExtractionOutput {
   rules: BrandRules;
   warnings: string[];
   tokens: ExtractedBrandTokens;
+  colorBlocks: ColorBlock[];
 }
 
 const KNOWN_BRAND_FONTS = [
@@ -112,114 +115,6 @@ function rgbToHex(r: number, g: number, b: number): string {
   );
 }
 
-function inflatePdfStreams(bytes: Uint8Array): string {
-  const raw = new TextDecoder('latin1').decode(bytes);
-  const chunks: string[] = [raw];
-
-  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match: RegExpExecArray | null;
-  const DecompressionStreamCtor = (
-    globalThis as unknown as {
-      DecompressionStream?: new (format: string) => {
-        writable: WritableStream<Uint8Array>;
-        readable: ReadableStream<Uint8Array>;
-      };
-    }
-  ).DecompressionStream;
-
-  const streamPayloads: Uint8Array[] = [];
-  while ((match = streamRegex.exec(raw)) !== null) {
-    const body = match[1];
-    const arr = new Uint8Array(body.length);
-    for (let i = 0; i < body.length; i++) {
-      arr[i] = body.charCodeAt(i) & 0xff;
-    }
-    streamPayloads.push(arr);
-  }
-
-  if (DecompressionStreamCtor && streamPayloads.length > 0) {
-    // Fallback síncrono já coleta raw; leitura assíncrona abaixo faz inflate real
-    return raw;
-  }
-
-  return chunks.join('\n');
-}
-
-async function extractTextFromPdfBytes(bytes: Uint8Array): Promise<string> {
-  const raw = new TextDecoder('latin1').decode(bytes);
-  const parts: string[] = [];
-
-  const DecompressionStreamCtor = (
-    globalThis as unknown as {
-      DecompressionStream?: new (format: string) => {
-        writable: WritableStream<Uint8Array>;
-        readable: ReadableStream<Uint8Array>;
-      };
-    }
-  ).DecompressionStream;
-
-  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = streamRegex.exec(raw)) !== null) {
-    const body = match[1];
-    const arr = new Uint8Array(body.length);
-    for (let i = 0; i < body.length; i++) {
-      arr[i] = body.charCodeAt(i) & 0xff;
-    }
-
-    let inflatedText = '';
-    if (DecompressionStreamCtor) {
-      try {
-        const ds = new DecompressionStreamCtor('deflate');
-        const writer = ds.writable.getWriter();
-        void writer.write(arr);
-        void writer.close();
-        const outBuf = await new Response(ds.readable).arrayBuffer();
-        inflatedText = new TextDecoder('latin1').decode(new Uint8Array(outBuf));
-      } catch {
-        inflatedText = body;
-      }
-    } else {
-      inflatedText = body;
-    }
-
-    // Extrai strings textuais entre parênteses em operadores PDF (Tj / TJ)
-    const parenMatches = inflatedText.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g) || [];
-    for (const p of parenMatches) {
-      const cleaned = p
-        .slice(1, -1)
-        .replace(/\\([nrtbf()\\])/g, (_, ch) =>
-          ch === 'n' ? '\n' : ch === 'r' ? ' ' : ch === 't' ? ' ' : ch
-        )
-        .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, ' ')
-        .trim();
-      if (cleaned.length >= 2) {
-        parts.push(cleaned);
-      }
-    }
-
-    parts.push(inflatedText);
-  }
-
-  // Também captura textos diretos fora de streams comprimidos
-  const directParens = raw.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g) || [];
-  for (const p of directParens) {
-    const cleaned = p
-      .slice(1, -1)
-      .replace(/\\([nrtbf()\\])/g, (_, ch) =>
-        ch === 'n' ? '\n' : ch === 'r' ? ' ' : ch === 't' ? ' ' : ch
-      )
-      .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, ' ')
-      .trim();
-    if (cleaned.length >= 2) {
-      parts.push(cleaned);
-    }
-  }
-
-  return parts.join('\n');
-}
-
 function unique<T>(items: T[]): T[] {
   return Array.from(new Set(items));
 }
@@ -245,7 +140,11 @@ function inferBrandName(text: string, fileName: string): string {
     .trim() || 'Marca do Manual';
 }
 
-function extractTokensFromText(text: string, fileName: string): ExtractedBrandTokens {
+function extractTokensFromText(
+  text: string,
+  fileName: string,
+  pdfFonts: string[] = []
+): ExtractedBrandTokens {
   const brand = inferBrandName(text, fileName);
 
   // 1. HEX
@@ -282,19 +181,12 @@ function extractTokensFromText(text: string, fileName: string): ExtractedBrandTo
     }
   }
 
-  // 5. Fontes
-  const fonts: string[] = [];
+  // 5. Fontes: nomes reais lidos pelo pdf.js (mais usadas primeiro) + marcas conhecidas citadas no texto
+  const fonts: string[] = [...pdfFonts];
   for (const fontName of KNOWN_BRAND_FONTS) {
     const escaped = fontName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (new RegExp(`\\b${escaped}\\b`, 'i').test(text)) {
       fonts.push(fontName);
-    }
-  }
-  const pdfFontMatches = text.match(/\/BaseFont\s*\/([A-Za-z0-9+-]+)/g) || [];
-  for (const pf of pdfFontMatches) {
-    const cleanFont = pf.replace(/^\/BaseFont\/([A-Z]{6}\+)?/, '').replace(/-/g, ' ').trim();
-    if (cleanFont.length >= 2 && cleanFont.length <= 36) {
-      fonts.push(cleanFont);
     }
   }
 
@@ -391,23 +283,46 @@ export async function extractTokensFromPdfLocal(
   onProgress?: (done: number, total: number) => void
 ): Promise<LocalPdfExtractionOutput> {
   onProgress?.(0, 1);
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  const text = await extractTextFromPdfBytes(bytes);
-  onProgress?.(1, 1);
+  // pdf.js carregado sob demanda (fica fora do bundle inicial)
+  const { readPdf } = await import('./pdfText');
+  const { lines, pageRunCount, numPages, fonts: pdfFonts, sizes } = await readPdf(file, onProgress);
 
-  const tokens = extractTokensFromText(text, file.name);
+  // Texto em ordem de leitura, uma célula por linha (os tokens "#0"+"C3"+"B2E" já vêm emendados)
+  const text = lines.map((l) => l.text).join('\n');
+  const colorBlocks = findColorBlocks(lines);
 
-  const combinedHex = unique([...tokens.hexColors, ...tokens.rgbColorsAsHex]);
-  const paletteColors: PaletteColor[] = combinedHex.slice(0, 12).map((hex, idx) => ({
-    name: idx < 4 ? `Cor ${idx + 1} (${hex})` : `Secundária ${idx - 3} (${hex})`,
-    hex,
+  const tokens = extractTokensFromText(text, file.name, pdfFonts.slice(0, 4).map((f) => f.name));
+
+  // Paleta: blocos de cor primeiro (têm nome/RGB/CMYK/Pantone); HEX/RGB soltos no texto entram depois
+  const paletteColors: PaletteColor[] = colorBlocks.slice(0, 12).map((b, idx) => ({
+    name: b.name ? `${b.name} (${b.hex})` : idx < 4 ? `Cor ${idx + 1} (${b.hex})` : `Secundária ${idx - 3} (${b.hex})`,
+    hex: b.hex,
     role: idx < 4 ? 'Principal' : 'Secundária',
     expectedShare: tokens.colorProportions[idx] || (idx === 0 ? '50%' : idx === 1 ? '35%' : '15%')
   }));
+  const inBlocks = new Set(colorBlocks.map((b) => b.hex));
+  const leftovers = unique([...tokens.hexColors, ...tokens.rgbColorsAsHex]).filter((h) => !inBlocks.has(h));
+  for (const hex of leftovers) {
+    if (paletteColors.length >= 12) break;
+    const idx = paletteColors.length;
+    paletteColors.push({
+      name: idx < 4 ? `Cor ${idx + 1} (${hex})` : `Secundária ${idx - 3} (${hex})`,
+      hex,
+      role: idx < 4 ? 'Principal' : 'Secundária',
+      expectedShare: tokens.colorProportions[idx] || (idx === 0 ? '50%' : idx === 1 ? '35%' : '15%')
+    });
+  }
+
+  onProgress?.(numPages, numPages);
 
   const primaryFont = tokens.fonts[0] || '';
   const secondaryFont = tokens.fonts[1] || '';
+
+  const topSizes = sizes
+    .slice(0, 6)
+    .map((s) => s.size)
+    .sort((a, b) => a - b)
+    .map((s) => `${s}pt`);
 
   const rules: BrandRules = {
     brand: tokens.brand,
@@ -434,6 +349,7 @@ export async function extractTokensFromPdfLocal(
       style: [
         ...tokens.toneAndArtNotes,
         tokens.fontSizesPt.length ? `Escala tipográfica: ${tokens.fontSizesPt.join(', ')}` : '',
+        topSizes.length ? `Tamanhos mais usados no documento: ${topSizes.join(', ')}` : '',
         tokens.minLogoSizes.length ? `Redução mínima: ${tokens.minLogoSizes.join(', ')}` : ''
       ]
         .filter(Boolean)
@@ -452,7 +368,10 @@ export async function extractTokensFromPdfLocal(
   };
 
   const warnings: string[] = [];
-  if (tokens.pantoneCodes.length > 0) {
+  const withPantone = colorBlocks.filter((b) => b.pantone);
+  if (withPantone.length > 0) {
+    warnings.push(`Pantones: ${withPantone.map((b) => `${b.name ?? b.hex} → ${b.pantone}`).join('; ')}.`);
+  } else if (tokens.pantoneCodes.length > 0) {
     warnings.push(`Pantones detectados: ${tokens.pantoneCodes.join(', ')}.`);
   }
   if (tokens.minLogoSizes.length > 0) {
@@ -464,11 +383,27 @@ export async function extractTokensFromPdfLocal(
   if (tokens.forbiddenTerms.length > 0) {
     warnings.push(`${tokens.forbiddenTerms.length} restrições/antipadrões extraídos.`);
   }
+  if (pdfFonts.length > 0) {
+    warnings.push(
+      `Fontes embutidas mais usadas: ${pdfFonts.slice(0, 4).map((f) => f.name).join(', ')} (podem ser as do documento, não as da marca).`
+    );
+  }
+
+  const emptyPages = pageRunCount.map((n, i) => (n < 5 ? i + 1 : 0)).filter(Boolean);
+  if (emptyPages.length === numPages) {
+    warnings.push(
+      'O PDF não tem texto selecionável (escaneado ou texto convertido em curvas). Use o JSON manual ou o modo IA.'
+    );
+  } else if (emptyPages.length > 0) {
+    warnings.push(
+      `Páginas sem texto selecionável (cores/fontes nelas não foram lidas): ${emptyPages.join(', ')}.`
+    );
+  }
   if (paletteColors.length === 0) {
     warnings.push('Nenhum código HEX ou RGB explícito encontrado no texto do PDF; revise a paleta no JSON.');
   }
 
-  return { rules, warnings, tokens };
+  return { rules, warnings, tokens, colorBlocks };
 }
 
 export async function extractRulesFromPdfLocal(
