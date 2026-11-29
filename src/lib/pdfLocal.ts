@@ -1,6 +1,8 @@
 import type { BrandRules, PaletteColor } from '../types';
 import { findColorBlocks } from './colorBlocks';
 import type { ColorBlock } from './colorBlocks';
+import { mineRules } from './manualXray';
+import type { ManualXray } from './manualXray';
 
 export interface ExtractedBrandTokens {
   brand: string;
@@ -23,6 +25,7 @@ export interface LocalPdfExtractionOutput {
   warnings: string[];
   tokens: ExtractedBrandTokens;
   colorBlocks: ColorBlock[];
+  xray: ManualXray;
 }
 
 const KNOWN_BRAND_FONTS = [
@@ -389,7 +392,7 @@ export async function extractTokensFromPdfLocal(
     );
   }
 
-  const emptyPages = pageRunCount.map((n, i) => (n < 5 ? i + 1 : 0)).filter(Boolean);
+  const emptyPages = pageRunCount.map((n, i) => (n === 0 ? i + 1 : 0)).filter(Boolean);
   if (emptyPages.length === numPages) {
     warnings.push(
       'O PDF não tem texto selecionável (escaneado ou texto convertido em curvas). Use o JSON manual ou o modo IA.'
@@ -403,7 +406,31 @@ export async function extractTokensFromPdfLocal(
     warnings.push('Nenhum código HEX ou RGB explícito encontrado no texto do PDF; revise a paleta no JSON.');
   }
 
-  return { rules, warnings, tokens, colorBlocks };
+  const notRead: string[] = [];
+  if (emptyPages.length > 0 && emptyPages.length < numPages) {
+    notRead.push(`Páginas sem texto selecionável: ${emptyPages.join(', ')}`);
+  }
+  notRead.push('Logo, ilustrações e fotos do manual (o app lê texto, não desenhos)');
+  if (colorBlocks.length === 0) notRead.push('Cores: nenhum código HEX/RGB escrito foi encontrado');
+  if (pdfFonts.length === 0) notRead.push('Fontes: não foi possível identificar as fontes embutidas');
+  notRead.push('Tipografia aplicada dentro de imagens e tom de voz fora do texto corrido');
+
+  const xray: ManualXray = {
+    fileName: file.name,
+    numPages,
+    pagesWithText: numPages - emptyPages.length,
+    colors: colorBlocks,
+    fonts: pdfFonts,
+    sizes: sizes
+      .slice(0, 6)
+      .map((s) => s.size)
+      .sort((a, b) => a - b),
+    pantones: unique([...colorBlocks.map((b) => b.pantone ?? ''), ...tokens.pantoneCodes].filter(Boolean)),
+    rules: mineRules(lines),
+    notRead
+  };
+
+  return { rules, warnings, tokens, colorBlocks, xray };
 }
 
 export async function extractRulesFromPdfLocal(
@@ -412,4 +439,12 @@ export async function extractRulesFromPdfLocal(
 ): Promise<{ rules: BrandRules; warnings: string[] }> {
   const { rules, warnings } = await extractTokensFromPdfLocal(file, onProgress);
   return { rules, warnings };
+}
+
+export async function extractManualFromPdfLocal(
+  file: File,
+  onProgress?: (done: number, total: number) => void
+): Promise<{ rules: BrandRules; warnings: string[]; xray: ManualXray }> {
+  const { rules, warnings, xray } = await extractTokensFromPdfLocal(file, onProgress);
+  return { rules, warnings, xray };
 }

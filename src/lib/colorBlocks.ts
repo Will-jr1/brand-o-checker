@@ -2,6 +2,8 @@ import type { Line } from './pdfText';
 
 export interface ColorBlock {
   page: number;
+  /** onde o código da cor está escrito na página (coordenadas do PDF) */
+  box: { x: number; y: number; w: number; h: number };
   hex: string;
   name?: string;
   rgb?: [number, number, number];
@@ -29,6 +31,7 @@ interface Tok {
   value: string | number[];
   x: number;
   y: number;
+  w: number;
   h: number;
   page: number;
   used?: boolean;
@@ -38,7 +41,7 @@ export function findColorBlocks(lines: Line[]): ColorBlock[] {
   const toks: Tok[] = [];
 
   for (const l of lines) {
-    const base = { x: l.x, y: l.y, h: l.h, page: l.page };
+    const base = { x: l.x, y: l.y, w: l.w, h: l.h, page: l.page };
 
     for (const m of l.text.matchAll(RE_HEX)) {
       toks.push({ ...base, kind: 'hex', value: '#' + (m[1] ?? m[2]).toUpperCase() });
@@ -113,6 +116,7 @@ export function findColorBlocks(lines: Line[]): ColorBlock[] {
 
     blocks.push({
       page: p.tok.page,
+      box: { x: p.tok.x, y: p.tok.y, w: p.tok.w, h: p.tok.h },
       hex: p.hex,
       name,
       source: p.source,

@@ -24,9 +24,11 @@ import type {
   ChecklistItem,
   AnalysisResult
 } from './types';
-import { extractRulesFromPdfLocal } from './lib/pdfLocal';
+import { extractManualFromPdfLocal } from './lib/pdfLocal';
+import type { ManualXray } from './lib/manualXray';
 import UploadDropzone from './components/UploadDropzone';
 import DeviationViewer from './components/DeviationViewer';
+import ManualXrayPanel from './components/ManualXray';
 
 interface BatchAssetItem {
   id: string;
@@ -578,6 +580,8 @@ export default function App() {
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [showJsonDrawer, setShowJsonDrawer] = useState(false);
   const [useAiReading, setUseAiReading] = useState(false);
+  const [manualXray, setManualXray] = useState<ManualXray | null>(null);
+  const [manualFile, setManualFile] = useState<File | null>(null);
   const [manualStatus, setManualStatus] = useState<{
     state: 'idle' | 'loading' | 'ok' | 'error';
     message: string;
@@ -662,6 +666,8 @@ export default function App() {
 
   const processManualFile = async (file: File) => {
     if (file.name.toLowerCase().endsWith('.json')) {
+      setManualXray(null);
+      setManualFile(null);
       setCustomManualName(file.name);
       setManualLoaded(true);
       setManualStatus({ state: 'idle', message: '' });
@@ -683,21 +689,31 @@ export default function App() {
       message: useAiReading ? `Lendo ${file.name} com IA…` : `Lendo ${file.name}…`
     });
     try {
-      const { rules, warnings } = useAiReading
-        ? await extractRulesFromPdf(file)
-        : await extractRulesFromPdfLocal(file, (done, total) =>
-            setManualStatus({
-              state: 'loading',
-              message: `Lendo ${file.name}… página ${Math.min(done + 1, total)} de ${total}`
-            })
-          );
+      let rules: BrandRules;
+      let warnings: string[];
+      let xray: ManualXray | null = null;
+      if (useAiReading) {
+        ({ rules, warnings } = await extractRulesFromPdf(file));
+      } else {
+        ({ rules, warnings, xray } = await extractManualFromPdfLocal(file, (done, total) =>
+          setManualStatus({
+            state: 'loading',
+            message: `Lendo ${file.name}… página ${Math.min(done + 1, total)} de ${total}`
+          })
+        ));
+      }
+      setManualXray(xray);
+      setManualFile(xray ? file : null);
       setCustomManualName(file.name);
       setManualLoaded(true);
       setRulesJsonText(JSON.stringify(rules, null, 2));
-      setShowJsonDrawer(true);
+      setShowJsonDrawer(!xray);
       const intro = useAiReading
         ? 'Regras extraídas por IA. Revise o JSON antes de confiar no score.'
-        : 'Leitura local concluída. Revise os tokens extraídos no JSON antes de analisar.';
+        : 'Leitura local concluída. Confira o Raio-X do manual abaixo e desmarque o que estiver errado.';
+      if (xray) {
+        window.setTimeout(() => document.getElementById('raio-x')?.scrollIntoView({ behavior: 'smooth' }), 150);
+      }
       setManualStatus({ state: 'ok', message: [intro, ...warnings].join(' ') });
     } catch (err) {
       setManualStatus({ state: 'error', message: err instanceof Error ? err.message : String(err) });
@@ -716,6 +732,8 @@ export default function App() {
     });
     try {
       const { rules, warnings } = await extractRulesFromDesignSystemUrl(normalized);
+      setManualXray(null);
+      setManualFile(null);
       setCustomManualName(normalized);
       setManualLoaded(true);
       setRulesJsonText(JSON.stringify(rules, null, 2));
@@ -762,6 +780,8 @@ export default function App() {
   };
 
   const handleReset = () => {
+    setManualXray(null);
+    setManualFile(null);
     setManualLoaded(false);
     setCustomManualName(null);
     setDsUrlInput('');
@@ -1219,6 +1239,19 @@ export default function App() {
           </div>
         </section>
       </main>
+
+      {manualXray && (
+        <section id="raio-x" className="border-t border-[#D9D8C6] pt-[72px] pb-16">
+          <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
+            <ManualXrayPanel
+              xray={manualXray}
+              file={manualFile}
+              rules={activeRules}
+              onRulesChange={(next) => setRulesJsonText(JSON.stringify(next, null, 2))}
+            />
+          </div>
+        </section>
+      )}
 
       <section id="diagnostico" className="border-t border-[#D9D8C6] pt-[72px] pb-20">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-10">

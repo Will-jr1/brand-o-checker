@@ -17,6 +17,8 @@ export interface Line {
   text: string;
   x: number;
   y: number;
+  /** largura da célula, em unidades do PDF */
+  w: number;
   h: number;
   page: number;
 }
@@ -73,7 +75,8 @@ export function buildLines(runs: Run[]): Line[] {
           text += r.str;
         });
         const clean = text.replace(/\s+/g, ' ').trim();
-        if (clean) out.push({ text: clean, x: cell[0].x, y: cell[0].y, h: cell[0].h, page });
+        const last = cell[cell.length - 1];
+        if (clean) out.push({ text: clean, x: cell[0].x, y: cell[0].y, w: Math.max(0, last.x + last.w - cell[0].x), h: cell[0].h, page });
       };
 
       for (let i = 1; i < row.length; i++) {
@@ -150,4 +153,71 @@ export async function readPdf(
   const sizes = [...sizeChars.entries()].map(([size, chars]) => ({ size, chars })).sort((a, b) => b.chars - a.chars);
 
   return { runs, lines, pageRunCount, numPages: doc.numPages, fonts, sizes };
+}
+
+
+// ---------------------------------------------------------------------------
+// Prévia de página (com destaque) para o Raio-X do manual
+// ---------------------------------------------------------------------------
+
+export interface PageBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const docCache = new WeakMap<File, Promise<pdfjs.PDFDocumentProxy>>();
+
+function getDoc(file: File): Promise<pdfjs.PDFDocumentProxy> {
+  let p = docCache.get(file);
+  if (!p) {
+    p = file.arrayBuffer().then((buf) => pdfjs.getDocument({ data: new Uint8Array(buf) }).promise);
+    docCache.set(file, p);
+  }
+  return p;
+}
+
+/**
+ * Renderiza uma página num canvas novo (fora da tela) e desenha um retângulo de destaque
+ * ao redor de `highlight` (coordenadas do PDF). Devolve o canvas pronto.
+ */
+export async function renderPagePreview(
+  file: File,
+  pageNumber: number,
+  targetWidth: number,
+  highlight?: PageBox
+): Promise<HTMLCanvasElement> {
+  const doc = await getDoc(file);
+  const page = await doc.getPage(pageNumber);
+  const base = page.getViewport({ scale: 1 });
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const viewport = page.getViewport({ scale: (targetWidth / base.width) * dpr });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas indisponível.');
+
+  await page.render({ canvasContext: ctx, canvas, viewport }).promise;
+
+  if (highlight) {
+    const [x1, y1] = viewport.convertToViewportPoint(highlight.x - 6, highlight.y - highlight.h * 0.35) as number[];
+    const [x2, y2] = viewport.convertToViewportPoint(highlight.x + highlight.w + 6, highlight.y + highlight.h * 1.2) as number[];
+    const rx = Math.min(x1, x2);
+    const ry = Math.min(y1, y2);
+    const rw = Math.abs(x2 - x1);
+    const rh = Math.abs(y2 - y1);
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 46, 147, 0.18)';
+    ctx.strokeStyle = '#FF2E93';
+    ctx.lineWidth = 2.5 * dpr;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, rw, rh, 6 * dpr);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+  return canvas;
 }
