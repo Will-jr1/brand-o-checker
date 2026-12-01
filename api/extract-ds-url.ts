@@ -225,7 +225,7 @@ function parseDesignSystemSources(
     rules: {
       brand,
       palette: {
-        toleranceDeltaE: 14,
+        toleranceDeltaE: 8,
         colors: paletteColors
       },
       typography: {

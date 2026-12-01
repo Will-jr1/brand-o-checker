@@ -3,6 +3,7 @@ import { findColorBlocks } from './colorBlocks';
 import type { ColorBlock } from './colorBlocks';
 import { mineRules } from './manualXray';
 import type { ManualXray } from './manualXray';
+import { parseProportionText, parseWcagMin } from './proportions';
 
 export interface ExtractedBrandTokens {
   brand: string;
@@ -296,12 +297,14 @@ export async function extractTokensFromPdfLocal(
 
   const tokens = extractTokensFromText(text, file.name, pdfFonts.slice(0, 4).map((f) => f.name));
 
+  const minedRules = mineRules(lines);
+
   // Paleta: blocos de cor primeiro (têm nome/RGB/CMYK/Pantone); HEX/RGB soltos no texto entram depois
   const paletteColors: PaletteColor[] = colorBlocks.slice(0, 12).map((b, idx) => ({
     name: b.name ? `${b.name} (${b.hex})` : idx < 4 ? `Cor ${idx + 1} (${b.hex})` : `Secundária ${idx - 3} (${b.hex})`,
     hex: b.hex,
     role: idx < 4 ? 'Principal' : 'Secundária',
-    expectedShare: tokens.colorProportions[idx] || (idx === 0 ? '50%' : idx === 1 ? '35%' : '15%')
+    expectedShare: '—'
   }));
   const inBlocks = new Set(colorBlocks.map((b) => b.hex));
   const leftovers = unique([...tokens.hexColors, ...tokens.rgbColorsAsHex]).filter((h) => !inBlocks.has(h));
@@ -312,9 +315,25 @@ export async function extractTokensFromPdfLocal(
       name: idx < 4 ? `Cor ${idx + 1} (${hex})` : `Secundária ${idx - 3} (${hex})`,
       hex,
       role: idx < 4 ? 'Principal' : 'Secundária',
-      expectedShare: tokens.colorProportions[idx] || (idx === 0 ? '50%' : idx === 1 ? '35%' : '15%')
+      expectedShare: '—'
     });
   }
+
+  // Proporção cromática escrita no manual ("50% verde, 35% creme..."): liga cada % à cor pelo nome
+  let proportionRule: (typeof minedRules)[number] | undefined;
+  for (const r of minedRules.filter((r) => r.topic === 'cor' && r.text.includes('%'))) {
+    const map = parseProportionText(r.text, paletteColors);
+    if (map.size === 0) continue;
+    proportionRule = proportionRule ?? r;
+    for (const c of paletteColors) {
+      const v = map.get(c.hex.toUpperCase());
+      if (v && c.expectedShare === '—') c.expectedShare = v;
+    }
+  }
+
+  // Nível WCAG citado no manual ("contraste AA" / "AAA")
+  const wcagRule = minedRules.find((r) => r.topic === 'contraste' && parseWcagMin(r.text) !== null);
+  const minWcag = wcagRule ? (parseWcagMin(wcagRule.text) as number) : 4.5;
 
   onProgress?.(numPages, numPages);
 
@@ -330,7 +349,7 @@ export async function extractTokensFromPdfLocal(
   const rules: BrandRules = {
     brand: tokens.brand,
     palette: {
-      toleranceDeltaE: 14,
+      toleranceDeltaE: 8,
       colors: paletteColors
     },
     typography: {
@@ -346,7 +365,14 @@ export async function extractTokensFromPdfLocal(
       allowedBackgrounds: paletteColors.slice(0, 4).map((c) => c.hex)
     },
     contrast: {
-      minWcagRatio: 4.5
+      minWcagRatio: minWcag
+    },
+    provenance: {
+      ...(colorBlocks.length > 0
+        ? { palette: { page: colorBlocks[0].page, text: `${colorBlocks.length} cores com código lidas no manual` } }
+        : {}),
+      ...(proportionRule ? { proportion: { page: proportionRule.page, text: proportionRule.text } } : {}),
+      ...(wcagRule ? { contrast: { page: wcagRule.page, text: wcagRule.text } } : {})
     },
     artDirection: {
       style: [
@@ -376,6 +402,10 @@ export async function extractTokensFromPdfLocal(
     warnings.push(`Pantones: ${withPantone.map((b) => `${b.name ?? b.hex} → ${b.pantone}`).join('; ')}.`);
   } else if (tokens.pantoneCodes.length > 0) {
     warnings.push(`Pantones detectados: ${tokens.pantoneCodes.join(', ')}.`);
+  }
+  const sharesRead = paletteColors.filter((c) => c.expectedShare !== '—');
+  if (sharesRead.length > 0) {
+    warnings.push(`Proporção cromática lida do manual: ${sharesRead.map((c) => `${c.name.replace(/\s*\(#.*\)$/, '')} ${c.expectedShare}`).join(', ')}.`);
   }
   if (tokens.minLogoSizes.length > 0) {
     warnings.push(`Medidas de redução de logo: ${tokens.minLogoSizes.join(', ')}.`);
@@ -426,7 +456,7 @@ export async function extractTokensFromPdfLocal(
       .map((s) => s.size)
       .sort((a, b) => a - b),
     pantones: unique([...colorBlocks.map((b) => b.pantone ?? ''), ...tokens.pantoneCodes].filter(Boolean)),
-    rules: mineRules(lines),
+    rules: minedRules,
     notRead
   };
 

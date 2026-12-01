@@ -9,11 +9,14 @@ Esta é uma versão de prova de conceito. Vale deixar claro:
 | Parte | Status |
 | --- | --- |
 | Extração de cores dos pixels (Canvas, quantização + clusterização) | **Real** |
-| Distância perceptual entre cor extraída e paleta oficial (Delta-E CIE76 em CIE LAB) | **Real** |
-| Contraste WCAG 2.1 entre as cores dominantes | **Real** |
+| Distância perceptual entre cor da peça e paleta oficial (Delta-E **CIEDE2000**) | **Real** |
+| Mapa de desvios: pixels fora da paleta, antes/depois e cor oficial sugerida | **Real** |
+| Proporção cromática: área de cada cor oficial vs. faixa do manual (só quando o manual traz o número) | **Real** |
+| Contraste WCAG nas bordas entre cores oficiais que se tocam | **Real** |
 | Regras editáveis ao vivo (o score recalcula ao mudar o JSON) | **Real** |
 | Exportar relatório em Markdown | **Real** |
-| Leitura de PDF de manual | **Dois modos.** Local (padrão, grátis): pdf.js no navegador lê cores em hex/RGB e fontes embutidas. Por IA (opcional): a API da Anthropic lê o manual inteiro. Nos dois casos, revise o JSON (o app o abre automaticamente) |
+| Raio-X do manual (cores, fontes, regras em texto, página de origem) | **Real**, só na leitura local |
+| Leitura de PDF de manual | **Dois modos.** Local (padrão, grátis): pdf.js no navegador lê cores em hex/RGB/CMYK/Pantone, fontes embutidas e regras em texto. Por IA (opcional): a API da Anthropic lê o manual inteiro. Nos dois casos, revise o JSON (o app o abre automaticamente) |
 | Identificação de tipografia | **Heurística** — não há OCR nem análise de glifos |
 | Área de respiro do logo e tom de voz | **Heurística** — os valores vêm de faixas fixas; nas peças de exemplo, os desvios são pré-definidos |
 
@@ -90,18 +93,41 @@ Todos os campos são opcionais; o que faltar cai em valores padrão.
 }
 ```
 
-## Pesos do score
+## Como a nota é calculada
 
-Crítico (paleta + logo) 40% · Estrutural (tipografia + contraste) 35% · Estético e verbal 25%.
+A nota usa **só o que foi medido** na peça; o que não é medido aparece no diagnóstico como "não entra na nota".
+
+| Pilar | Peso base | O que mede |
+| --- | --- | --- |
+| Aderência à paleta | 50 | 100 − % da área fora da paleta (ΔE2000 ≤ tolerância) |
+| Proporção cromática | 20 | área de cada cor oficial (sobre a área que está na paleta) vs. faixa do manual |
+| Contraste nas bordas | 30 | 100 − % das bordas entre cores oficiais com contraste abaixo do mínimo WCAG |
+
+Os pesos são renormalizados para somar 100 entre os pilares medidos: sem proporção no manual, o pilar sai e a nota usa paleta e contraste. Logo, tipografia e tom de voz **não** entram (ainda não há OCR nem visão computacional).
+
+- `palette.toleranceDeltaE` é em **ΔE2000** (padrão 8; ~2 é quase imperceptível, acima de 12 é frouxo). JSONs antigos feitos para CIE76 (padrão 14) ficam mais permissivos: vale baixar o valor.
+- `expectedShare` aceita `"50%"` (aceita ±10 pontos) ou `"15-30%"` (faixa exata). Qualquer outro texto é ignorado. A leitura local só preenche quando o manual escreve a proporção junto do nome da cor ("50% verde, 35% creme").
+- Bordas, antialiasing e texto muito fino ficam fora da medição de cor; o contraste nas bordas só é medido quando há bordas suficientes entre cores oficiais (senão a tela avisa que é estimativa).
 
 ## Estrutura
 
 ```
 api/
   extract-manual.ts  # Vercel Function: PDF -> regras JSON (API da Anthropic), modo IA
+  extract-ds-url.ts  # Vercel Function: URL de Design System -> regras JSON
 src/
   App.tsx      # lógica de cor, motor de auditoria e interface (arquivo único por enquanto)
-  lib/pdfLocal.ts  # leitura local de PDF (pdf.js, carregado sob demanda)
+  lib/pdfLocal.ts  # leitura local de PDF: monta as regras a partir do texto lido
+  lib/pdfText.ts   # pdf.js: texto com posição, fontes reais, prévia de página (carregado sob demanda)
+  lib/colorBlocks.ts  # agrupa HEX/RGB/CMYK/Pantone + nome por proximidade
+  lib/manualXray.ts   # regras em texto (não/sempre/medida) com página de origem
+  lib/proportions.ts  # "50% verde, 35% creme" -> expectedShare; nível WCAG (AA/AAA)
+  lib/color.ts        # CIEDE2000, Lab, contraste WCAG
+  lib/deviation.ts    # medição por pixel: desvios, proporção e contraste nas bordas
+  lib/audit.ts        # nota e checklist a partir das medições
+  components/DeviationViewer.tsx  # abas Original / Desvios / Antes-depois
+  components/ManualXray.tsx       # Raio-X do manual
+  components/MeasurementPanel.tsx # barras de proporção e pares de cores que se tocam
   components/UploadDropzone.tsx  # dropzone (arrastar/soltar) com estados vazio, arrastando, carregando e erro
   types.ts     # tipos compartilhados
   main.tsx     # entrypoint

@@ -11,7 +11,7 @@ export interface XrayRule {
   box: { x: number; y: number; w: number; h: number };
   kind: RuleKind;
   topic: RuleTopic;
-  /** true quando o motor de score de hoje já cobre esse tipo de regra (aderência à paleta e contraste; proporção ainda não) */
+  /** true quando o motor de score de hoje já cobre esse tipo de regra (aderência à paleta, proporção cromática e contraste) */
   inScore: boolean;
 }
 
@@ -121,7 +121,7 @@ export function mineRules(lines: Line[], limit = 60): XrayRule[] {
         box: { x: p.x, y: p.y, w: p.w, h: p.h },
         kind,
         topic,
-        inScore: topic === 'contraste' || (topic === 'cor' && kind !== 'medida')
+        inScore: topic === 'contraste' || topic === 'cor'
       });
       if (rules.length >= limit) return rules;
     }

@@ -96,6 +96,10 @@ export default function ManualXray({ xray, file, rules, onRulesChange }: ManualX
 
   const paletteColors = rules.palette?.colors ?? [];
   const includedHex = new Set(paletteColors.map((c) => (c.hex ?? '').toUpperCase()));
+  const shareOf = (hex: string) => {
+    const v = paletteColors.find((p) => (p.hex ?? '').toUpperCase() === hex)?.expectedShare;
+    return v && v !== '—' && v !== '-' ? v : null;
+  };
 
   // Renderiza a página com o item destacado
   useEffect(() => {
@@ -277,6 +281,10 @@ export default function ManualXray({ xray, file, rules, onRulesChange }: ManualX
                         </div>
                       )}
 
+                      {shareOf(c.hex) && (
+                        <div className="text-[12px] text-[#0C3B2E] font-medium">Proporção no manual: {shareOf(c.hex)}</div>
+                      )}
+
                       <label className="flex items-center gap-2 text-[12.5px] text-[#0B2E25] cursor-pointer select-none">
                         <input
                           type="checkbox"
@@ -373,7 +381,7 @@ export default function ManualXray({ xray, file, rules, onRulesChange }: ManualX
               )}
             </div>
             <p className="text-[13px] text-[#5B6F67] mb-4">
-              Frases com “não”, “nunca”, “sempre”, medidas e proporções. “Entra no score” = o motor de hoje já confere (aderência à paleta e contraste).
+              Frases com “não”, “nunca”, “sempre”, medidas e proporções. “Entra no score” = o motor já mede (aderência à paleta, proporção cromática e contraste nas bordas).
               O resto vira lembrete de revisão manual.
             </p>
 

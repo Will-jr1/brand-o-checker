@@ -12,7 +12,8 @@ import {
   Code2,
   MapPin,
   Upload,
-  Globe
+  Globe,
+  Info
 } from 'lucide-react';
 import type {
   Status,
@@ -29,6 +30,10 @@ import type { ManualXray } from './lib/manualXray';
 import UploadDropzone from './components/UploadDropzone';
 import DeviationViewer from './components/DeviationViewer';
 import ManualXrayPanel from './components/ManualXray';
+import MeasurementPanel from './components/MeasurementPanel';
+import { analyzeDeviation } from './lib/deviation';
+import { buildAudit, DEFAULT_TOLERANCE_DE } from './lib/audit';
+import { deltaE2000, srgbToLab } from './lib/color';
 
 interface BatchAssetItem {
   id: string;
@@ -42,7 +47,7 @@ interface BatchAssetItem {
 const EMPTY_BRAND_RULES: BrandRules = {
   brand: '',
   palette: {
-    toleranceDeltaE: 14,
+    toleranceDeltaE: DEFAULT_TOLERANCE_DE,
     colors: []
   },
   typography: {
@@ -95,37 +100,12 @@ function rgbToHex(r: number, g: number, b: number): string {
   );
 }
 
-function rgbToLab({ r, g, b }: Rgb) {
-  let rNorm = r / 255;
-  let gNorm = g / 255;
-  let bNorm = b / 255;
-
-  rNorm = rNorm > 0.04045 ? Math.pow((rNorm + 0.055) / 1.055, 2.4) : rNorm / 12.92;
-  gNorm = gNorm > 0.04045 ? Math.pow((gNorm + 0.055) / 1.055, 2.4) : gNorm / 12.92;
-  bNorm = bNorm > 0.04045 ? Math.pow((bNorm + 0.055) / 1.055, 2.4) : bNorm / 12.92;
-
-  const x = (rNorm * 0.4124 + gNorm * 0.3576 + bNorm * 0.1805) / 0.95047;
-  const y = (rNorm * 0.2126 + gNorm * 0.7152 + bNorm * 0.0722) / 1.0;
-  const z = (rNorm * 0.0193 + gNorm * 0.1192 + bNorm * 0.9505) / 1.08883;
-
-  const fx = x > 0.008856 ? Math.cbrt(x) : 7.787 * x + 16 / 116;
-  const fy = y > 0.008856 ? Math.cbrt(y) : 7.787 * y + 16 / 116;
-  const fz = z > 0.008856 ? Math.cbrt(z) : 7.787 * z + 16 / 116;
-
-  return {
-    L: 116 * fy - 16,
-    a: 500 * (fx - fy),
-    b: 200 * (fy - fz)
-  };
-}
-
+// CIEDE2000, a mesma métrica usada no mapa de desvios e na nota.
 function calculateDeltaE(hex1: string, hex2: string): number {
-  const lab1 = rgbToLab(hexToRgb(hex1));
-  const lab2 = rgbToLab(hexToRgb(hex2));
-  const dL = lab1.L - lab2.L;
-  const da = lab1.a - lab2.a;
-  const db = lab1.b - lab2.b;
-  return Math.round(Math.sqrt(dL * dL + da * da + db * db) * 10) / 10;
+  const c1 = hexToRgb(hex1);
+  const c2 = hexToRgb(hex2);
+  const d = deltaE2000(srgbToLab(c1.r, c1.g, c1.b), srgbToLab(c2.r, c2.g, c2.b));
+  return Math.round(d * 10) / 10;
 }
 
 function getRelativeLuminance({ r, g, b }: Rgb): number {
@@ -238,7 +218,7 @@ function extractDominantColorsWithPositions(
   }[] = [];
 
   for (const cluster of rawClusters) {
-    const existing = merged.find((m) => calculateDeltaE(m.hex, cluster.hex) < 9.5);
+    const existing = merged.find((m) => calculateDeltaE(m.hex, cluster.hex) < 6);
     if (existing) {
       existing.count += cluster.count;
       existing.xWeighted += cluster.xWeighted;
@@ -318,33 +298,17 @@ function extractDominantColorsWithPositions(
 
 function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): AnalysisResult {
   const officialPalette: PaletteColor[] = rules.palette?.colors || [];
-  const toleranceDeltaE = rules.palette?.toleranceDeltaE ?? 14;
+  const toleranceDeltaE = rules.palette?.toleranceDeltaE ?? DEFAULT_TOLERANCE_DE;
   const minWcag = rules.contrast?.minWcagRatio ?? 4.5;
 
+  // Cores dominantes + posição (pins e lista de cores)
   const pixelData = extractDominantColorsWithPositions(img, officialPalette, toleranceDeltaE);
 
-  let compliantArea = 0;
-  let totalEvaluatedArea = 0;
-  pixelData.colors.forEach((c) => {
-    totalEvaluatedArea += c.percentage;
-    if (c.isCompliant) {
-      compliantArea += c.percentage;
-    } else if (c.deltaE <= toleranceDeltaE * 1.8) {
-      compliantArea += c.percentage * 0.45;
-    }
-  });
+  // Medição por pixel (a mesma do mapa de desvios): aderência, proporção e contraste nas bordas
+  const deviation = analyzeDeviation(img, officialPalette, toleranceDeltaE, 640, minWcag);
+  const audit = buildAudit(deviation, rules, pixelData);
 
   const hasPaletteRules = officialPalette.length > 0;
-  const colorComplianceRatio =
-    !hasPaletteRules ? 0.75 : totalEvaluatedArea > 0 ? compliantArea / totalEvaluatedArea : 0;
-  const colorScore = Math.min(100, Math.round(colorComplianceRatio * 100));
-
-  const criticalScore = Math.round(colorScore * 0.75 + 75 * 0.25);
-
-  const contrastPass = pixelData.bestContrast >= minWcag;
-  const contrastScore = contrastPass
-    ? 98
-    : Math.max(35, Math.round((pixelData.bestContrast / minWcag) * 85));
 
   const typographyAnalysis: TypographyAnalysis = {
     detectedStyle: 'Sem leitura de glifo no modo local',
@@ -355,13 +319,6 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
       ? `Manual / DS pede ${rules.typography.primaryFont}. No modo local sem OCR, a família tipográfica em imagem não é lida automaticamente.`
       : 'Nenhuma fonte definida no manual/DS e sem leitura automática de glifo no modo local.'
   };
-
-  const structuralScore = Math.round(75 * 0.45 + contrastScore * 0.55);
-  const aestheticScore = colorScore >= 75 ? 88 : 74;
-
-  const totalScore = Math.round(
-    criticalScore * 0.4 + structuralScore * 0.35 + aestheticScore * 0.25
-  );
 
   const annotations: Annotation[] = pixelData.colors.slice(0, 4).map((c, idx) => {
     const type: Status = !hasPaletteRules
@@ -392,79 +349,48 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
     };
   });
 
-  const offBrandColor = hasPaletteRules ? pixelData.colors.find((c) => !c.isCompliant) : undefined;
-
-  const checklist: ChecklistItem[] = [
-    {
-      id: 'chk-palette',
-      pillar: 'Crítico (40%)',
-      title: 'Paleta de cores (pixels)',
-      status: !hasPaletteRules
-        ? 'warn'
-        : colorScore >= 85
-        ? 'pass'
-        : colorScore >= 60
-        ? 'warn'
-        : 'fail',
-      metric: hasPaletteRules ? `${colorScore}% aderente` : 'Sem paleta definida',
-      description: !hasPaletteRules
-        ? 'A fonte carregada não possui códigos hex na paleta. Edite o JSON para incluir as cores oficiais.'
-        : offBrandColor
-        ? `Detectado ${offBrandColor.extractedHex} (${offBrandColor.percentage}% da área) com Delta-E ${offBrandColor.deltaE} vs. ${offBrandColor.closestOfficial.hex}.`
-        : `Cores dominantes dentro do limite Delta-E ≤ ${toleranceDeltaE} para ${officialPalette
-            .map((c) => c.hex)
-            .join(', ')}.`
-    },
-    {
-      id: 'chk-contrast',
-      pillar: 'Estrutural (35%)',
-      title: 'Contraste WCAG',
-      status: contrastPass ? 'pass' : 'fail',
-      metric: `${pixelData.bestContrast}:1 (mín. ${minWcag}:1)`,
-      description: contrastPass
-        ? `Maior contraste entre cores dominantes (${pixelData.contrastPair[0]} e ${pixelData.contrastPair[1]}) atende ao mínimo de ${minWcag}:1.`
-        : `Contraste abaixo do mínimo exigido (${minWcag}:1). Revise pares de texto e fundo.`
-    },
+  // O que ainda não é medido no modo local: aparece no diagnóstico, mas NÃO entra na nota.
+  const unmeasured: ChecklistItem[] = [
     {
       id: 'chk-logo',
       pillar: 'Identidade',
-      title: 'Presença da logo na peça',
+      title: 'Presença da logo e área de respiro',
       status: 'warn',
       metric: 'Não verificada no modo local',
       description:
-        'A leitura local de pixels não identifica automaticamente a presença da logo ou área de respiro sem visão computacional.'
+        'A leitura local de pixels não identifica a logo nem a área de respiro sem visão computacional.',
+      measured: false
     },
     {
       id: 'chk-typo',
-      pillar: 'Estrutural (35%)',
+      pillar: 'Tipografia',
       title: 'Tipografia',
       status: typographyAnalysis.matchStatus,
       metric: typographyAnalysis.detectedStyle,
-      description: typographyAnalysis.note
+      description: typographyAnalysis.note,
+      measured: false
     },
     {
       id: 'chk-art',
-      pillar: 'Estético & Verbal (25%)',
+      pillar: 'Estético & verbal',
       title: 'Direção de arte & tom de voz',
-      status: rules.artDirection?.style || rules.artDirection?.toneOfVoice ? 'pass' : 'warn',
+      status: 'warn',
       metric:
         rules.artDirection?.style || rules.artDirection?.toneOfVoice
-          ? 'Diretriz registrada'
+          ? 'Diretriz registrada, não verificada'
           : 'Sem diretriz registrada',
       description:
         rules.artDirection?.style ||
         rules.artDirection?.toneOfVoice ||
-        'Nenhuma diretriz verbal ou de direção de arte encontrada.'
+        'Nenhuma diretriz verbal ou de direção de arte encontrada.',
+      measured: false
     }
   ];
 
   return {
-    totalScore,
-    pillars: {
-      critical: criticalScore,
-      structural: structuralScore,
-      aesthetic: aestheticScore
-    },
+    totalScore: audit.totalScore,
+    pillars: audit.pillars,
+    measurements: audit.measurements,
     pixelData: {
       colors: pixelData.colors.map(({ pinXPercent: _px, pinYPercent: _py, ...rest }) => rest),
       bestContrast: pixelData.bestContrast,
@@ -473,7 +399,7 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
     },
     typographyAnalysis,
     annotations,
-    checklist,
+    checklist: [...audit.checklist, ...unmeasured],
     timestamp: new Date().toLocaleTimeString('pt-BR', {
       hour: '2-digit',
       minute: '2-digit',
@@ -843,7 +769,7 @@ export default function App() {
               `### 📋 Diagnóstico`,
               ...r.checklist.map(
                 (chk) =>
-                  `- [${chk.status === 'pass' ? 'x' : ' '}] **${chk.title}** (\`${chk.metric}\`): ${chk.description}`
+                  `- [${chk.status === 'pass' ? 'x' : ' '}] **${chk.title}** (\`${chk.metric}\`)${chk.measured === false ? ' _não entra na nota_' : ''}${chk.ruleRef ? ` _manual p. ${chk.ruleRef.page}_` : ''}: ${chk.description}`
               )
             ].join('\n');
           })()
@@ -856,7 +782,7 @@ export default function App() {
             `### Resumo por peça`,
             ...targets.map((item) => {
               const r = item.result!;
-              return `- **${item.name}**: **${r.totalScore}%** (${statusText(r.totalScore)}) · Maior contraste: \`${r.pixelData.bestContrast}:1\``;
+              return `- **${item.name}**: **${r.totalScore}%** (${statusText(r.totalScore)}) · Fora da paleta: \`${r.measurements ? r.measurements.offPercent.toFixed(1) + '%' : 'n/d'}\``;
             })
           ].join('\n');
 
@@ -1439,7 +1365,7 @@ export default function App() {
                         src={activeAsset.dataUrl}
                         alt={activeAsset.name}
                         palette={activeRules.palette?.colors ?? []}
-                        toleranceDeltaE={activeRules.palette?.toleranceDeltaE ?? 14}
+                        toleranceDeltaE={activeRules.palette?.toleranceDeltaE ?? DEFAULT_TOLERANCE_DE}
                       >
                         {showBoundingBoxes &&
                           activeResult?.annotations?.map((ann) => {
@@ -1521,19 +1447,53 @@ export default function App() {
                       )}
                     </div>
 
+                    {activeResult?.measurements && (
+                      <p className="text-[12.5px] text-[#5B6F67] mt-1.5">
+                        Nota calculada só com o que foi medido:{' '}
+                        {[
+                          activeResult.measurements.weights.adherence > 0 &&
+                            `paleta ${activeResult.measurements.weights.adherence}%`,
+                          activeResult.measurements.weights.proportion > 0 &&
+                            `proporção ${activeResult.measurements.weights.proportion}%`,
+                          activeResult.measurements.weights.contrast > 0 &&
+                            `contraste ${activeResult.measurements.weights.contrast}%`
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        . Logo, tipografia e tom de voz não entram.
+                      </p>
+                    )}
+
                     {activeResult && (
                       <>
                         <ul className="list-none p-0 grid gap-3 my-5">
                           {activeResult.checklist.map((item) => {
                             const badge = getStatusBadge(item.status);
+                            const notMeasured = item.measured === false;
                             return (
-                              <li key={item.id} className="grid grid-cols-[22px_1fr] gap-2.5 text-[14.5px]">
-                                {badge.icon}
+                              <li
+                                key={item.id}
+                                className={`grid grid-cols-[22px_1fr] gap-2.5 text-[14.5px] ${notMeasured ? 'opacity-75' : ''}`}
+                              >
+                                {notMeasured ? <Info size={18} className="text-[#5B6F67] shrink-0 mt-0.5" /> : badge.icon}
                                 <div>
                                   <b className="font-medium text-[#0B2E25]">{item.title}</b>{' '}
                                   <span className="inline text-[12.5px] text-[#5B6F67]">
                                     ({item.metric})
                                   </span>
+                                  {notMeasured && (
+                                    <span className="ml-1.5 text-[11px] px-2 py-0.5 rounded-full bg-[#F1F0E4] text-[#5B6F67] whitespace-nowrap">
+                                      Não entra na nota
+                                    </span>
+                                  )}
+                                  {item.ruleRef && (
+                                    <span
+                                      title={item.ruleRef.text}
+                                      className="ml-1.5 text-[11px] px-2 py-0.5 rounded-full bg-[#E7E3FB] text-[#0C3B2E] whitespace-nowrap"
+                                    >
+                                      Manual p. {item.ruleRef.page}
+                                    </span>
+                                  )}
                                   <span className="block text-[#5B6F67] text-[13.5px] mt-0.5">
                                     {item.description}
                                   </span>
@@ -1542,6 +1502,8 @@ export default function App() {
                             );
                           })}
                         </ul>
+
+                        {activeResult.measurements && <MeasurementPanel m={activeResult.measurements} />}
 
                         <div className="flex gap-2 flex-wrap" aria-label="Cores extraídas da peça">
                           {activeResult.pixelData.colors.map((c, idx) => (

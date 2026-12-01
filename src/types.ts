@@ -15,6 +15,7 @@ export interface PaletteColor {
 }
 
 // Todos os campos são opcionais: o JSON é editável ao vivo e pode vir incompleto.
+// palette.toleranceDeltaE é em ΔE2000 (CIEDE2000): ~2 = diferença quase imperceptível, ~8 = padrão, >12 = frouxo.
 export interface BrandRules {
   brand?: string;
   palette?: { toleranceDeltaE?: number; colors?: PaletteColor[] };
@@ -27,6 +28,8 @@ export interface BrandRules {
   logo?: { clearspaceModule?: string; minMarginPercent?: number; allowedBackgrounds?: string[] };
   contrast?: { minWcagRatio?: number };
   artDirection?: { style?: string; toneOfVoice?: string };
+  /** de qual página/trecho do manual veio cada regra medida (preenchido na leitura local do PDF) */
+  provenance?: Partial<Record<'palette' | 'proportion' | 'contrast', { page: number; text: string }>>;
 }
 
 export interface PresetManual {
@@ -76,11 +79,57 @@ export interface ChecklistItem {
   status: Status;
   metric: string;
   description: string;
+  /** false = não foi medido e NÃO entra na nota */
+  measured?: boolean;
+  /** de onde no manual vem a regra */
+  ruleRef?: { page: number; text: string };
+}
+
+export interface TokenShare {
+  hex: string;
+  name: string;
+  /** % da peça (área avaliada) que casa com este token */
+  percentOfPiece: number;
+  /** % da área que está na paleta (base da conferência de proporção) */
+  percentOfBrandArea: number;
+  expectedLabel?: string;
+  expectedMin?: number;
+  expectedMax?: number;
+  /** pontos percentuais fora da faixa (0 = dentro) */
+  distance?: number;
+  status?: Status;
+}
+
+export interface EdgePairMeasure {
+  aHex: string;
+  aName: string;
+  bHex: string;
+  bName: string;
+  ratio: number;
+  /** % das bordas entre cores da marca que são esse par */
+  percent: number;
+  low: boolean;
+}
+
+export interface Measurements {
+  offPercent: number;
+  tokenShares: TokenShare[];
+  /** % da peça que está na paleta */
+  brandAreaPercent: number;
+  edgePairs: EdgePairMeasure[];
+  tokenEdgeCount: number;
+  lowContrastEdgePercent: number | null;
+  minWcag: number;
+  toleranceDeltaE: number;
+  /** pesos efetivos (somam 100) dos pilares que entraram na nota */
+  weights: { adherence: number; proportion: number; contrast: number };
 }
 
 export interface AnalysisResult {
   totalScore: number;
-  pillars: { critical: number; structural: number; aesthetic: number };
+  /** nota (0–100) de cada pilar medido; null = não medido nesta peça */
+  pillars: { adherence: number | null; proportion: number | null; contrast: number | null };
+  measurements?: Measurements;
   pixelData: PixelData;
   typographyAnalysis: TypographyAnalysis;
   annotations: Annotation[];

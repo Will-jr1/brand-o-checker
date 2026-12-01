@@ -1,4 +1,6 @@
 import type { PaletteColor } from '../types';
+import { deltaE2000, srgbToLab, parseHex, toHex, wcagRatio } from './color';
+import type { Lab } from './color';
 
 export interface DeviationGroup {
   /** cor média dos pixels fora da paleta */
@@ -8,6 +10,26 @@ export interface DeviationGroup {
   nearestHex: string;
   nearestName: string;
   deltaE: number;
+}
+
+export interface TokenShareRaw {
+  hex: string;
+  name: string;
+  expectedShare: string;
+  /** % da área avaliada que casa com este token */
+  percentOfPiece: number;
+  /** % da área que está na paleta */
+  percentOfBrandArea: number;
+}
+
+export interface EdgePairRaw {
+  aHex: string;
+  aName: string;
+  bHex: string;
+  bName: string;
+  ratio: number;
+  percent: number;
+  low: boolean;
 }
 
 export interface DeviationAnalysis {
@@ -21,52 +43,34 @@ export interface DeviationAnalysis {
   offPercent: number;
   evaluablePixels: number;
   groups: DeviationGroup[];
+  /** quanto cada cor oficial ocupa na peça */
+  tokenShares: TokenShareRaw[];
+  /** % da peça que está na paleta */
+  brandAreaPercent: number;
+  /** combinações de cores oficiais que se tocam, com o contraste WCAG de cada par */
+  edgePairs: EdgePairRaw[];
+  /** nº de cruzamentos de borda entre duas cores oficiais diferentes */
+  tokenEdgeCount: number;
+  /** % das bordas entre cores oficiais com contraste abaixo do mínimo; null se houve poucas bordas */
+  lowContrastEdgePercent: number | null;
 }
 
-type Lab = [number, number, number];
-
-function srgbToLab(r: number, g: number, b: number): Lab {
-  let rn = r / 255;
-  let gn = g / 255;
-  let bn = b / 255;
-  rn = rn > 0.04045 ? Math.pow((rn + 0.055) / 1.055, 2.4) : rn / 12.92;
-  gn = gn > 0.04045 ? Math.pow((gn + 0.055) / 1.055, 2.4) : gn / 12.92;
-  bn = bn > 0.04045 ? Math.pow((bn + 0.055) / 1.055, 2.4) : bn / 12.92;
-
-  const x = (rn * 0.4124 + gn * 0.3576 + bn * 0.1805) / 0.95047;
-  const y = rn * 0.2126 + gn * 0.7152 + bn * 0.0722;
-  const z = (rn * 0.0193 + gn * 0.1192 + bn * 0.9505) / 1.08883;
-
-  const fx = x > 0.008856 ? Math.cbrt(x) : 7.787 * x + 16 / 116;
-  const fy = y > 0.008856 ? Math.cbrt(y) : 7.787 * y + 16 / 116;
-  const fz = z > 0.008856 ? Math.cbrt(z) : 7.787 * z + 16 / 116;
-  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
-}
-
-// Mesma métrica do motor de score (CIE76), para o mapa bater com o checklist.
-const deltaE = (a: Lab, b: Lab) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-
-function parseHex(hex: string): [number, number, number] | null {
-  const m = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec((hex ?? '').trim());
-  if (!m) return null;
-  const full = m[1].length === 3 ? m[1].split('').map((c) => c + c).join('') : m[1];
-  const n = parseInt(full, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-const toHex = (r: number, g: number, b: number) =>
-  '#' + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+// Mesma métrica (CIEDE2000) em todo o app: mapa, checklist e nota concordam entre si.
+const deltaE = (a: Lab, b: Lab) => deltaE2000(a, b);
 
 // Diferença de soma RGB entre vizinhos a partir da qual o pixel é "borda" (antialiasing, contorno).
 const EDGE_THRESHOLD = 48;
 const ALPHA_MIN = 220;
+/** abaixo disso, bordas entre cores oficiais são poucas demais para julgar contraste */
+export const MIN_TOKEN_EDGES = 40;
 
 export function analyzePixels(
   src: Uint8ClampedArray,
   width: number,
   height: number,
   palette: PaletteColor[],
-  toleranceDeltaE: number
+  toleranceDeltaE: number,
+  minWcag = 4.5
 ): DeviationAnalysis | null {
   const tokens = palette
     .map((c) => {
@@ -97,29 +101,39 @@ export function analyzePixels(
     return { idx: cacheIdx[key], d: cacheD[key] };
   };
 
-  // 1) pixels com transparência e bordas ficam de fora
+  // 1) pixels com transparência e bordas ficam de fora da medição de cor
   const skip = new Uint8Array(n); // 1 = transparente, 2 = borda
   for (let i = 0; i < n; i++) if (src[i * 4 + 3] < ALPHA_MIN) skip[i] = 1;
 
   const diff = (i: number, j: number) =>
     Math.abs(src[i * 4] - src[j * 4]) + Math.abs(src[i * 4 + 1] - src[j * 4 + 1]) + Math.abs(src[i * 4 + 2] - src[j * 4 + 2]);
 
+  // pares de pixels vizinhos que formam uma borda (guardados para medir contraste depois)
+  const crossings: { i: number; j: number; step: number }[] = [];
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
       if (skip[i] === 1) continue;
-      if (x + 1 < width && skip[i + 1] !== 1 && diff(i, i + 1) > EDGE_THRESHOLD) { skip[i] = 2; skip[i + 1] = 2; }
-      if (y + 1 < height && skip[i + width] !== 1 && diff(i, i + width) > EDGE_THRESHOLD) { skip[i] = 2; skip[i + width] = 2; }
+      if (x + 1 < width && skip[i + 1] !== 1 && diff(i, i + 1) > EDGE_THRESHOLD) {
+        skip[i] = 2; skip[i + 1] = 2; crossings.push({ i, j: i + 1, step: 1 });
+      }
+      if (y + 1 < height && skip[i + width] !== 1 && diff(i, i + width) > EDGE_THRESHOLD) {
+        skip[i] = 2; skip[i + width] = 2; crossings.push({ i, j: i + width, step: width });
+      }
     }
   }
 
-  // 2) candidatos: pixels avaliáveis cujo token mais próximo está além da tolerância
+  // 2) candidatos a desvio + quanto cada token ocupa
   const offRaw = new Uint8Array(n);
+  const shareCount = new Float64Array(tokens.length);
   let evaluable = 0;
+  let brandPixels = 0;
   for (let i = 0; i < n; i++) {
     if (skip[i] !== 0) continue;
     evaluable++;
-    if (nearestOf(src[i * 4], src[i * 4 + 1], src[i * 4 + 2]).d > toleranceDeltaE) offRaw[i] = 1;
+    const { idx, d } = nearestOf(src[i * 4], src[i * 4 + 1], src[i * 4 + 2]);
+    if (d > toleranceDeltaE) offRaw[i] = 1;
+    else { shareCount[idx]++; brandPixels++; }
   }
 
   // 3) tira ruído: só vale se pelo menos 4 dos 9 pixels da vizinhança também estão fora
@@ -166,7 +180,7 @@ export function analyzePixels(
   const merged: G[] = [];
   for (const bin of [...bins.values()].sort((a, b) => b.n - a.n)) {
     const lab = srgbToLab(bin.r / bin.n, bin.g / bin.n, bin.b / bin.n);
-    const host = merged.find((g) => deltaE(g.lab, lab) < 12);
+    const host = merged.find((g) => deltaE(g.lab, lab) < 8);
     if (host) {
       host.n += bin.n; host.r += bin.r; host.g += bin.g; host.b += bin.b;
       host.lab = srgbToLab(host.r / host.n, host.g / host.n, host.b / host.n);
@@ -192,6 +206,72 @@ export function analyzePixels(
     .sort((a, b) => b.percent - a.percent)
     .slice(0, 6);
 
+  // 5) proporção: quanto cada token ocupa (da peça e da área que está na paleta)
+  const tokenShares: TokenShareRaw[] = tokens.map((t, i) => ({
+    hex: toHex(t.rgb[0], t.rgb[1], t.rgb[2]),
+    name: t.c.name,
+    expectedShare: t.c.expectedShare,
+    percentOfPiece: evaluable > 0 ? (shareCount[i] / evaluable) * 100 : 0,
+    percentOfBrandArea: brandPixels > 0 ? (shareCount[i] / brandPixels) * 100 : 0
+  }));
+
+  // 6) contraste nas bordas entre duas cores oficiais diferentes
+  const tokenAt = (i: number): number | null => {
+    if (skip[i] === 1) return null;
+    const { idx, d } = nearestOf(src[i * 4], src[i * 4 + 1], src[i * 4 + 2]);
+    return d <= toleranceDeltaE ? idx : null;
+  };
+  const stableTokenAt = (i: number): number | null => (skip[i] === 0 ? tokenAt(i) : null);
+
+  const pairCounts = new Map<number, number>();
+  let tokenEdgeCount = 0;
+  const count = (a: number | null, b: number | null) => {
+    if (a === null || b === null || a === b) return false;
+    const key = Math.min(a, b) * 256 + Math.max(a, b);
+    pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
+    tokenEdgeCount++;
+    return true;
+  };
+
+  for (const { i, j, step } of crossings) {
+    // 1º: os próprios pixels da borda (arte chapada, sem antialiasing)
+    if (count(tokenAt(i), tokenAt(j))) continue;
+    // 2º: duas posições de cada lado, passando da faixa de antialiasing
+    const iBefore = i - 2 * step;
+    const jAfter = j + 2 * step;
+    const sameLine = (a: number, b: number) => (step === 1 ? Math.floor(a / width) === Math.floor(b / width) : true);
+    if (iBefore >= 0 && jAfter < n && sameLine(iBefore, i) && sameLine(j, jAfter)) {
+      count(stableTokenAt(iBefore), stableTokenAt(jAfter));
+    }
+  }
+
+  const edgePairs: EdgePairRaw[] = [...pairCounts.entries()]
+    .map(([key, c]) => {
+      const a = tokens[Math.floor(key / 256)];
+      const b = tokens[key % 256];
+      const ratio = wcagRatio(a.rgb, b.rgb);
+      return {
+        aHex: toHex(a.rgb[0], a.rgb[1], a.rgb[2]),
+        aName: a.c.name,
+        bHex: toHex(b.rgb[0], b.rgb[1], b.rgb[2]),
+        bName: b.c.name,
+        ratio: Math.round(ratio * 100) / 100,
+        percent: (c / tokenEdgeCount) * 100,
+        low: ratio < minWcag
+      };
+    })
+    .sort((x, y) => y.percent - x.percent)
+    .slice(0, 8);
+
+  const lowContrastEdgePercent =
+    tokenEdgeCount >= MIN_TOKEN_EDGES
+      ? [...pairCounts.entries()].reduce((sum, [key, c]) => {
+          const a = tokens[Math.floor(key / 256)];
+          const b = tokens[key % 256];
+          return wcagRatio(a.rgb, b.rgb) < minWcag ? sum + (c / tokenEdgeCount) * 100 : sum;
+        }, 0)
+      : null;
+
   return {
     width,
     height,
@@ -199,7 +279,12 @@ export function analyzePixels(
     snapped,
     offPercent: evaluable > 0 ? (offCount / evaluable) * 100 : 0,
     evaluablePixels: evaluable,
-    groups
+    groups,
+    tokenShares,
+    brandAreaPercent: evaluable > 0 ? (brandPixels / evaluable) * 100 : 0,
+    edgePairs,
+    tokenEdgeCount,
+    lowContrastEdgePercent
   };
 }
 
@@ -207,7 +292,8 @@ export function analyzeDeviation(
   img: HTMLImageElement,
   palette: PaletteColor[],
   toleranceDeltaE: number,
-  maxDim = 640
+  maxDim = 640,
+  minWcag = 4.5
 ): DeviationAnalysis | null {
   const iw = img.naturalWidth || img.width;
   const ih = img.naturalHeight || img.height;
@@ -225,5 +311,5 @@ export function analyzeDeviation(
   ctx.drawImage(img, 0, 0, w, h);
 
   const { data } = ctx.getImageData(0, 0, w, h);
-  return analyzePixels(data, w, h, palette, toleranceDeltaE);
+  return analyzePixels(data, w, h, palette, toleranceDeltaE, minWcag);
 }
