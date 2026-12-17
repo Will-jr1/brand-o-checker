@@ -9,15 +9,17 @@ import {
   Check,
   RefreshCw,
   ArrowRight,
+  ArrowUpRight,
   Code2,
   MapPin,
   Upload,
   Globe,
-  Info
+  Info,
+  Download,
+  Sparkles
 } from 'lucide-react';
 import type {
   Status,
-  Rgb,
   PaletteColor,
   BrandRules,
   TypographyAnalysis,
@@ -33,7 +35,26 @@ import ManualXrayPanel from './components/ManualXray';
 import MeasurementPanel from './components/MeasurementPanel';
 import { analyzeDeviation } from './lib/deviation';
 import { buildAudit, DEFAULT_TOLERANCE_DE } from './lib/audit';
-import { deltaE2000, srgbToLab } from './lib/color';
+import { deltaE2000, parseHex, srgbToLab, toHex, wcagRatio } from './lib/color';
+import { SCORE_LABEL, SCORE_PASS, scoreStatus } from './lib/score';
+import { buildSample } from './lib/sample';
+
+const GITHUB_REPO_URL = 'https://github.com/Will-jr1/brand-o-checker';
+
+function GitHubIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <path d="M12 0.5C5.37 0.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49.99.11-.78.42-1.3.76-1.6-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.17 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.65.24 2.87.12 3.17.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.61-.01 2.9-.01 3.3 0 .32.22.7.83.58C20.57 22.3 24 17.8 24 12.5 24 5.87 18.63 0.5 12 0.5Z" />
+    </svg>
+  );
+}
 
 interface BatchAssetItem {
   id: string;
@@ -70,58 +91,19 @@ const EMPTY_BRAND_RULES: BrandRules = {
   }
 };
 
-function hexToRgb(hex: string): Rgb {
-  const clean = hex.replace('#', '');
-  const full =
-    clean.length === 3
-      ? clean
-          .split('')
-          .map((c) => c + c)
-          .join('')
-      : clean;
-  const num = parseInt(full, 16);
-  return {
-    r: (num >> 16) & 255,
-    g: (num >> 8) & 255,
-    b: num & 255
-  };
-}
-
-function rgbToHex(r: number, g: number, b: number): string {
-  return (
-    '#' +
-    [r, g, b]
-      .map((x) => {
-        const hex = Math.round(x).toString(16);
-        return hex.length === 1 ? '0' + hex : hex;
-      })
-      .join('')
-      .toUpperCase()
-  );
-}
-
-// CIEDE2000, a mesma métrica usada no mapa de desvios e na nota.
+// CIEDE2000 e WCAG vêm de lib/color: a mesma matemática do mapa de desvios e da nota.
 function calculateDeltaE(hex1: string, hex2: string): number {
-  const c1 = hexToRgb(hex1);
-  const c2 = hexToRgb(hex2);
-  const d = deltaE2000(srgbToLab(c1.r, c1.g, c1.b), srgbToLab(c2.r, c2.g, c2.b));
-  return Math.round(d * 10) / 10;
-}
-
-function getRelativeLuminance({ r, g, b }: Rgb): number {
-  const [rs, gs, bs] = [r, g, b].map((v) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  });
-  return 0.2126 * rs + 0.7152 * gs + 0.0722 * bs;
+  const a = parseHex(hex1);
+  const b = parseHex(hex2);
+  if (!a || !b) return 100;
+  return Math.round(deltaE2000(srgbToLab(...a), srgbToLab(...b)) * 10) / 10;
 }
 
 function calculateWcagContrast(hex1: string, hex2: string): number {
-  const lum1 = getRelativeLuminance(hexToRgb(hex1));
-  const lum2 = getRelativeLuminance(hexToRgb(hex2));
-  const brightest = Math.max(lum1, lum2);
-  const darkest = Math.min(lum1, lum2);
-  return Math.round(((brightest + 0.05) / (darkest + 0.05)) * 100) / 100;
+  const a = parseHex(hex1);
+  const b = parseHex(hex2);
+  if (!a || !b) return 1;
+  return Math.round(wcagRatio(a, b) * 100) / 100;
 }
 
 interface PositionedColor {
@@ -195,7 +177,7 @@ function extractDominantColorsWithPositions(
     .sort((a, b) => b.count - a.count)
     .slice(0, 35)
     .map((c) => {
-      const hex = rgbToHex(c.rSum / c.count, c.gSum / c.count, c.bSum / c.count);
+      const hex = toHex(c.rSum / c.count, c.gSum / c.count, c.bSum / c.count);
       const avgX = c.xSum / c.count / Math.max(1, canvas.width);
       const avgY = c.ySum / c.count / Math.max(1, canvas.height);
       return {
@@ -301,10 +283,7 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
   const toleranceDeltaE = rules.palette?.toleranceDeltaE ?? DEFAULT_TOLERANCE_DE;
   const minWcag = rules.contrast?.minWcagRatio ?? 4.5;
 
-  // Cores dominantes + posição (pins e lista de cores)
   const pixelData = extractDominantColorsWithPositions(img, officialPalette, toleranceDeltaE);
-
-  // Medição por pixel (a mesma do mapa de desvios): aderência, proporção e contraste nas bordas
   const deviation = analyzeDeviation(img, officialPalette, toleranceDeltaE, 640, minWcag);
   const audit = buildAudit(deviation, rules, pixelData);
 
@@ -316,8 +295,8 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
     matchStatus: 'warn',
     hierarchyRatio: `Mín. ${rules.typography?.minHierarchyRatio || 2.0}x no manual`,
     note: rules.typography?.primaryFont
-      ? `Manual / DS pede ${rules.typography.primaryFont}. No modo local sem OCR, a família tipográfica em imagem não é lida automaticamente.`
-      : 'Nenhuma fonte definida no manual/DS e sem leitura automática de glifo no modo local.'
+      ? `Manual / DS especifica ${rules.typography.primaryFont}. No modo local sem OCR, a família tipográfica em raster não é inferida automaticamente.`
+      : 'Nenhuma família tipográfica definida nas regras e sem leitura automática de glifo no modo local.'
   };
 
   const annotations: Annotation[] = pixelData.colors.slice(0, 4).map((c, idx) => {
@@ -336,7 +315,7 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
         ? `${c.extractedHex} · ΔE ${c.deltaE}`
         : `${c.extractedHex} (${c.percentage}%)`,
       detail: !hasPaletteRules
-        ? `Cor extraída ocupando ${c.percentage}% da área. Adicione cores nas regras para calcular Delta-E.`
+        ? `Cor extraída ocupando ${c.percentage}% da área. Adicione tokens de cor para calcular ΔE2000.`
         : c.isCompliant
         ? `Dentro da tolerância (≤ ${toleranceDeltaE}) para ${c.closestOfficial.name} (${c.closestOfficial.hex}). Ocupa ${c.percentage}% da área.`
         : `Desvio em relação a ${c.closestOfficial.name} (${c.closestOfficial.hex}). Ocupa ${c.percentage}% da área.`,
@@ -349,22 +328,21 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
     };
   });
 
-  // O que ainda não é medido no modo local: aparece no diagnóstico, mas NÃO entra na nota.
   const unmeasured: ChecklistItem[] = [
     {
       id: 'chk-logo',
       pillar: 'Identidade',
-      title: 'Presença da logo e área de respiro',
+      title: 'Presença da marca e área de respiro',
       status: 'warn',
-      metric: 'Não verificada no modo local',
+      metric: 'Fora do escopo local',
       description:
-        'A leitura local de pixels não identifica a logo nem a área de respiro sem visão computacional.',
+        'A inspeção local por pixel não detecta assinatura visual nem malha de proteção sem visão computacional.',
       measured: false
     },
     {
       id: 'chk-typo',
       pillar: 'Tipografia',
-      title: 'Tipografia',
+      title: 'Tipografia e hierarquia',
       status: typographyAnalysis.matchStatus,
       metric: typographyAnalysis.detectedStyle,
       description: typographyAnalysis.note,
@@ -377,12 +355,12 @@ function evaluateImageElement(img: HTMLImageElement, rules: BrandRules): Analysi
       status: 'warn',
       metric:
         rules.artDirection?.style || rules.artDirection?.toneOfVoice
-          ? 'Diretriz registrada, não verificada'
+          ? 'Diretriz registrada, revisão manual'
           : 'Sem diretriz registrada',
       description:
         rules.artDirection?.style ||
         rules.artDirection?.toneOfVoice ||
-        'Nenhuma diretriz verbal ou de direção de arte encontrada.',
+        'Nenhuma diretriz verbal ou de direção de arte encontrada nas regras.',
       measured: false
     }
   ];
@@ -438,7 +416,7 @@ const filterImageFiles = (files: File[]) => {
 async function extractRulesFromPdf(file: File): Promise<{ rules: BrandRules; warnings: string[] }> {
   if (file.size > MAX_PDF_BYTES) {
     throw new Error(
-      `PDF com ${(file.size / 1048576).toFixed(1)} MB. O limite é ~4 MB: comprima o arquivo ou exporte só as páginas de identidade (cores, tipografia, logo).`
+      `PDF com ${(file.size / 1048576).toFixed(1)} MB. O limite é ~4 MB: comprima o arquivo ou exporte apenas as páginas de identidade (cores, tipografia, logo).`
     );
   }
 
@@ -503,7 +481,6 @@ export default function App() {
   const [rulesJsonText, setRulesJsonText] = useState(() =>
     JSON.stringify(EMPTY_BRAND_RULES, null, 2)
   );
-  const [jsonError, setJsonError] = useState<string | null>(null);
   const [showJsonDrawer, setShowJsonDrawer] = useState(false);
   const [useAiReading, setUseAiReading] = useState(false);
   const [manualXray, setManualXray] = useState<ManualXray | null>(null);
@@ -526,14 +503,18 @@ export default function App() {
   const manualInputRef = useRef<HTMLInputElement>(null);
   const runIdRef = useRef(0);
 
-  const activeRules = useMemo<BrandRules>(() => {
+  const { activeRules, jsonError } = useMemo<{
+    activeRules: BrandRules;
+    jsonError: string | null;
+  }>(() => {
     try {
       const parsed: BrandRules = JSON.parse(rulesJsonText);
-      setJsonError(null);
-      return parsed;
+      return { activeRules: parsed, jsonError: null };
     } catch (err) {
-      setJsonError(err instanceof Error ? err.message : String(err));
-      return EMPTY_BRAND_RULES;
+      return {
+        activeRules: EMPTY_BRAND_RULES,
+        jsonError: err instanceof Error ? err.message : String(err)
+      };
     }
   }, [rulesJsonText]);
 
@@ -577,11 +558,11 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (hasAnalyzed && assets.length > 0 && manualLoaded) {
+    if (hasAnalyzed && assets.length > 0 && manualLoaded && !jsonError) {
       void runBatchAudit(assets, activeRules);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRules]);
+  }, [activeRules, jsonError]);
 
   const handleManualFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
@@ -599,11 +580,13 @@ export default function App() {
       setManualStatus({ state: 'idle', message: '' });
       const reader = new FileReader();
       reader.onload = (ev) => {
+        const raw = String(ev.target?.result ?? '');
         try {
-          const parsed = JSON.parse(ev.target?.result as string);
+          const parsed = JSON.parse(raw);
           setRulesJsonText(JSON.stringify(parsed, null, 2));
         } catch {
-          setJsonError('Arquivo JSON inválido. Verifique a estrutura no editor.');
+          setRulesJsonText(raw);
+          setShowJsonDrawer(true);
         }
       };
       reader.readAsText(file);
@@ -612,7 +595,7 @@ export default function App() {
 
     setManualStatus({
       state: 'loading',
-      message: useAiReading ? `Lendo ${file.name} com IA…` : `Lendo ${file.name}…`
+      message: useAiReading ? `Extraindo ${file.name} via IA…` : `Indexando ${file.name} localmente…`
     });
     try {
       let rules: BrandRules;
@@ -624,7 +607,7 @@ export default function App() {
         ({ rules, warnings, xray } = await extractManualFromPdfLocal(file, (done, total) =>
           setManualStatus({
             state: 'loading',
-            message: `Lendo ${file.name}… página ${Math.min(done + 1, total)} de ${total}`
+            message: `Indexando ${file.name} · página ${Math.min(done + 1, total)}/${total}`
           })
         ));
       }
@@ -635,10 +618,13 @@ export default function App() {
       setRulesJsonText(JSON.stringify(rules, null, 2));
       setShowJsonDrawer(!xray);
       const intro = useAiReading
-        ? 'Regras extraídas por IA. Revise o JSON antes de confiar no score.'
-        : 'Leitura local concluída. Confira o Raio-X do manual abaixo e desmarque o que estiver errado.';
+        ? 'Tokens extraídos via IA. Revise o schema JSON antes de consolidar o score.'
+        : 'Extração local concluída. Valide os tokens no Raio-X abaixo antes da auditoria.';
       if (xray) {
-        window.setTimeout(() => document.getElementById('raio-x')?.scrollIntoView({ behavior: 'smooth' }), 150);
+        window.setTimeout(
+          () => document.getElementById('raio-x')?.scrollIntoView({ behavior: 'smooth' }),
+          150
+        );
       }
       setManualStatus({ state: 'ok', message: [intro, ...warnings].join(' ') });
     } catch (err) {
@@ -654,7 +640,7 @@ export default function App() {
 
     setManualStatus({
       state: 'loading',
-      message: `Vasculhando Design System em ${normalized}…`
+      message: `Inspecionando tokens em ${normalized}…`
     });
     try {
       const { rules, warnings } = await extractRulesFromDesignSystemUrl(normalized);
@@ -666,7 +652,10 @@ export default function App() {
       setShowJsonDrawer(true);
       setManualStatus({
         state: 'ok',
-        message: ['Tokens extraídos da URL pública. Revise o JSON se precisar ajustar.', ...warnings].join(' ')
+        message: [
+          'Tokens públicos carregados. Revise o JSON se desejar calibrar pesos ou tolerância.',
+          ...warnings
+        ].join(' ')
       });
     } catch (err) {
       setManualStatus({ state: 'error', message: err instanceof Error ? err.message : String(err) });
@@ -696,6 +685,10 @@ export default function App() {
     if (nextAssets.length > 1) {
       setViewMode('batch');
     }
+    // Já existe um diagnóstico na tela: as peças novas entram nele em vez de ficarem sem nota.
+    if (hasAnalyzed && manualLoaded && !jsonError) {
+      void runBatchAudit(nextAssets, activeRules);
+    }
   };
 
   const handleAssetInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -705,6 +698,43 @@ export default function App() {
     if (files.length > 0) void handleAssetsBatch(files);
   };
 
+  const handleRemoveAsset = (id: string) => {
+    const next = assets.filter((a) => a.id !== id);
+    setAssets(next);
+    setActiveAnnotationId(null);
+    if (activeAssetId === id) setActiveAssetId(next[0]?.id ?? null);
+    if (next.length <= 1) setViewMode('single');
+    if (next.length === 0) setHasAnalyzed(false);
+  };
+
+  // Manual fictício + duas peças geradas no navegador: dá para ver o app inteiro sem enviar nada.
+  const handleLoadSample = () => {
+    const sample = buildSample();
+    const items: BatchAssetItem[] = sample.pieces.map((piece, i) => ({
+      id: `sample-${Date.now()}-${i}`,
+      name: piece.name,
+      sizeKb: piece.sizeKb,
+      dataUrl: piece.dataUrl,
+      error: null,
+      result: null
+    }));
+    setManualXray(null);
+    setManualFile(null);
+    setCustomManualName('Aura · manual de exemplo');
+    setManualLoaded(true);
+    setRulesJsonText(JSON.stringify(sample.rules, null, 2));
+    setShowJsonDrawer(false);
+    setManualStatus({
+      state: 'ok',
+      message: 'Exemplo carregado: manual fictício "Aura" (3 cores) e duas peças, uma aderente e outra com desvios.'
+    });
+    setAssets(items);
+    setActiveAssetId(items[0].id);
+    setViewMode('batch');
+    void runBatchAudit(items, sample.rules);
+    window.setTimeout(() => document.getElementById('diagnostico')?.scrollIntoView({ behavior: 'smooth' }), 120);
+  };
+
   const handleReset = () => {
     setManualXray(null);
     setManualFile(null);
@@ -712,7 +742,6 @@ export default function App() {
     setCustomManualName(null);
     setDsUrlInput('');
     setRulesJsonText(JSON.stringify(EMPTY_BRAND_RULES, null, 2));
-    setJsonError(null);
     setManualStatus({ state: 'idle', message: '' });
     setAssets([]);
     setActiveAssetId(null);
@@ -728,7 +757,7 @@ export default function App() {
       return { count: 0, avgScore: 0, needsAdjustment: 0 };
     }
     const sum = evaluated.reduce((acc, item) => acc + (item.result?.totalScore ?? 0), 0);
-    const needsAdjustment = evaluated.filter((item) => (item.result?.totalScore ?? 0) < 85).length;
+    const needsAdjustment = evaluated.filter((item) => (item.result?.totalScore ?? 0) < SCORE_PASS).length;
     return {
       count: evaluated.length,
       avgScore: Math.round(sum / evaluated.length),
@@ -736,18 +765,17 @@ export default function App() {
     };
   }, [assets]);
 
-  const handleCopyMarkdownReport = () => {
+  const buildReportMarkdown = (): { md: string; multiple: boolean } | null => {
     const targets =
       viewMode === 'batch' && assets.length > 1
         ? assets.filter((a) => a.result)
         : activeAsset?.result
         ? [activeAsset]
         : [];
-    if (targets.length === 0) return;
+    if (targets.length === 0) return null;
 
-    const brandLabel = activeRules.brand || customManualName || 'Manual / DS carregado';
-    const statusText = (score: number) =>
-      score >= 85 ? 'aprovada' : score >= 65 ? 'precisa de ajustes' : 'reprovada';
+    const brandLabel = activeRules.brand || customManualName || 'Sistema de Marca carregado';
+    const statusText = (score: number) => SCORE_LABEL[scoreStatus(score)];
 
     const md =
       targets.length === 1 && targets[0].result
@@ -755,171 +783,228 @@ export default function App() {
             const item = targets[0];
             const r = item.result!;
             return [
-              `## 🔍 Brand-o-checker Audit Report`,
-              `- **Marca / Design System:** ${brandLabel}`,
-              `- **Peça Analisada:** ${item.name} (${r.pixelData.dimensions.width}×${r.pixelData.dimensions.height}px)`,
-              `- **Brand Score:** **${r.totalScore}%** (${statusText(r.totalScore)})`,
+              `## Brand-o-checker — Relatório de Auditoria`,
+              `- **Sistema de Marca:** ${brandLabel}`,
+              `- **Peça:** ${item.name} (${r.pixelData.dimensions.width}×${r.pixelData.dimensions.height}px)`,
+              `- **Brand Score:** **${r.totalScore}/100** (${statusText(r.totalScore)})`,
               ``,
-              `### 🎨 Paleta Extraída`,
+              `### Paleta Extraída (CIEDE2000)`,
               ...r.pixelData.colors.map(
                 (c) =>
-                  `- \`${c.extractedHex}\` (${c.percentage}%) → Oficial mais próximo: \`${c.closestOfficial.hex}\` (${c.closestOfficial.name}) | Delta-E: \`${c.deltaE}\` ${c.isCompliant ? '✅' : '❌'}`
+                  `- \`${c.extractedHex}\` (${c.percentage}%) → Token mais próximo: \`${c.closestOfficial.hex}\` (${c.closestOfficial.name}) | ΔE \`${c.deltaE}\` | ${c.isCompliant ? 'CONFORME' : 'DESVIO'}`
               ),
               ``,
-              `### 📋 Diagnóstico`,
+              `### Checklist Técnico`,
               ...r.checklist.map(
                 (chk) =>
-                  `- [${chk.status === 'pass' ? 'x' : ' '}] **${chk.title}** (\`${chk.metric}\`)${chk.measured === false ? ' _não entra na nota_' : ''}${chk.ruleRef ? ` _manual p. ${chk.ruleRef.page}_` : ''}: ${chk.description}`
-              )
+                  `- [${chk.status === 'pass' ? 'x' : ' '}] **${chk.title}** (\`${chk.metric}\`)${chk.measured === false ? ' _fora do cálculo_' : ''}${chk.ruleRef ? ` _manual p. ${chk.ruleRef.page}_` : ''}: ${chk.description}`
+              ),
+              ``,
+              `_Gerado via [Brand-o-checker](${GITHUB_REPO_URL})_`
             ].join('\n');
           })()
         : [
-            `## 🔍 Brand-o-checker Batch Audit (${brandLabel})`,
-            `- **Peças analisadas:** ${batchSummary.count}`,
-            `- **Aderência média:** **${batchSummary.avgScore}%**`,
-            `- **Com ajustes/atenção (<85%):** ${batchSummary.needsAdjustment}`,
+            `## Brand-o-checker — Auditoria em Lote (${brandLabel})`,
+            `- **Peças auditadas:** ${batchSummary.count}`,
+            `- **Aderência média:** **${batchSummary.avgScore}/100**`,
+            `- **Peças abaixo de ${SCORE_PASS}:** ${batchSummary.needsAdjustment}`,
             ``,
-            `### Resumo por peça`,
+            `### Consolidação por peça`,
             ...targets.map((item) => {
               const r = item.result!;
-              return `- **${item.name}**: **${r.totalScore}%** (${statusText(r.totalScore)}) · Fora da paleta: \`${r.measurements ? r.measurements.offPercent.toFixed(1) + '%' : 'n/d'}\``;
-            })
+              return `- **${item.name}**: **${r.totalScore}/100** (${statusText(r.totalScore)}) · Fora da paleta: \`${r.measurements ? r.measurements.offPercent.toFixed(1) + '%' : 'n/d'}\``;
+            }),
+            ``,
+            `_Gerado via [Brand-o-checker](${GITHUB_REPO_URL})_`
           ].join('\n');
 
-    navigator.clipboard.writeText(md);
-    setCopiedReport(true);
-    setTimeout(() => setCopiedReport(false), 2500);
+    return { md, multiple: targets.length > 1 };
+  };
+
+  const handleDownloadReport = () => {
+    const report = buildReportMarkdown();
+    if (!report) return;
+    const blob = new Blob([report.md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = report.multiple
+      ? 'brand-o-checker-lote.md'
+      : `brand-o-checker-${(activeAsset?.name ?? 'peca').replace(/\.[^.]+$/, '')}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyMarkdownReport = async () => {
+    const report = buildReportMarkdown();
+    if (!report) return;
+    try {
+      await navigator.clipboard.writeText(report.md);
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 2500);
+    } catch {
+      // Sem permissão de clipboard (http, iframe): entrega o arquivo em vez de falhar em silêncio.
+      handleDownloadReport();
+    }
   };
 
   const getStatusBadge = (status: Status) => {
     if (status === 'pass') {
       return {
-        label: 'aprovada',
-        className: 'bg-[#D5F0E2] text-[#12663F]',
-        icon: <CheckCircle2 size={18} className="text-[#12663F] shrink-0 mt-0.5" />
+        label: 'Aprovada',
+        className: 'bg-pass-bg text-pass border border-pass/20',
+        icon: <CheckCircle2 size={16} className="text-pass shrink-0 mt-0.5" />
       };
     }
     if (status === 'warn') {
       return {
-        label: 'precisa de ajustes',
-        className: 'bg-[#FBEBC8] text-[#7A5200]',
-        icon: <AlertTriangle size={18} className="text-[#B7791F] shrink-0 mt-0.5" />
+        label: 'Requer ajustes',
+        className: 'bg-warn-bg text-warn border border-warn/20',
+        icon: <AlertTriangle size={16} className="text-warn-strong shrink-0 mt-0.5" />
       };
     }
     return {
-      label: 'reprovada',
-      className: 'bg-[#F8D9D6] text-[#8C2620]',
-      icon: <XCircle size={18} className="text-[#8C2620] shrink-0 mt-0.5" />
+      label: 'Reprovada',
+      className: 'bg-fail-bg text-fail border border-fail/20',
+      icon: <XCircle size={16} className="text-fail shrink-0 mt-0.5" />
     };
   };
 
   const getScoreChipClass = (score: number) => {
-    if (score >= 85) return 'bg-[#D5F0E2] text-[#12663F]';
-    if (score >= 65) return 'bg-[#FBEBC8] text-[#7A5200]';
-    return 'bg-[#F8D9D6] text-[#8C2620]';
+    const status = scoreStatus(score);
+    if (status === 'pass') return 'bg-pass-bg text-pass border border-pass/15';
+    if (status === 'warn') return 'bg-warn-bg text-warn border border-warn/15';
+    return 'bg-fail-bg text-fail border border-fail/15';
   };
 
   const readyToAnalyze = manualLoaded && assets.length > 0 && !jsonError;
   const activeResult = activeAsset?.result || null;
-  const overallStatus: Status | null = activeResult
-    ? activeResult.totalScore >= 85
-      ? 'pass'
-      : activeResult.totalScore >= 65
-      ? 'warn'
-      : 'fail'
-    : null;
+  const overallStatus: Status | null = activeResult ? scoreStatus(activeResult.totalScore) : null;
 
   const statusHelperText = useMemo(() => {
     if (isAnalyzing) {
-      return `Analisando ${assets.length} ${assets.length === 1 ? 'peça' : 'peças'}…`;
+      return `Processando ${assets.length} ${assets.length === 1 ? 'peça' : 'peças'}…`;
     }
     if (!manualLoaded && assets.length === 0) {
-      return 'Envie o manual (ou URL do DS) e ao menos uma peça.';
+      return 'Carregue um manual/DS e pelo menos uma peça para iniciar.';
     }
     if (!manualLoaded) {
-      return 'Falta carregar o manual ou ler a URL do Design System.';
+      return 'Aguardando regras de marca (PDF, JSON ou URL do DS).';
     }
     if (assets.length === 0) {
-      return 'Falta enviar ao menos uma peça.';
+      return 'Aguardando upload de uma ou mais peças.';
     }
     if (jsonError) {
-      return 'Corrija o JSON das regras para analisar.';
+      return 'Schema JSON inválido. Corrija antes de executar.';
     }
-    return `Tudo certo. Pronto para analisar ${assets.length} ${assets.length === 1 ? 'peça' : 'peças'}.`;
+    return `Pronto para auditar ${assets.length} ${assets.length === 1 ? 'peça' : 'peças'}.`;
   }, [isAnalyzing, manualLoaded, assets.length, jsonError]);
 
-  return (
-    <div className="min-h-screen bg-[#F1F0E4] text-[#0B2E25]">
-      <nav>
-        <div className="max-w-[1200px] mx-auto px-5 sm:px-10 h-20 flex items-center justify-between gap-4">
-          <a href="#" className="inline-flex items-center gap-2.5 font-semibold tracking-[-0.02em] text-[#0B2E25]">
-            <span className="w-[22px] h-[22px] rounded-full bg-[#0C3B2E] relative inline-block">
-              <span className="absolute inset-[7px] rounded-full bg-[#F1F0E4] block" />
-            </span>
-            <span>Brand-o-checker</span>
-          </a>
+  const tokenCount = activeRules.palette?.colors?.length ?? 0;
 
-          <ul className="hidden md:flex items-center gap-[30px] list-none text-[14px] text-[#5B6F67]">
-            <li>
-              <a href="#enviar" className="hover:text-[#0B2E25] transition-colors">
-                Como usar
+  return (
+    <div className="min-h-screen bg-paper text-ink flex flex-col">
+      {/* HEADER ARQUITETÔNICO */}
+      <header className="sticky top-0 z-30 bg-paper/90 backdrop-blur-md border-b border-line">
+        <div className="max-w-[1280px] mx-auto px-5 sm:px-10 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6">
+            <a
+              href="#"
+              className="inline-flex items-center gap-2.5 font-medium tracking-[-0.025em] text-[15px] text-ink"
+            >
+              <span className="w-4 h-4 bg-ink relative inline-block rounded-[3px]">
+                <span className="absolute right-[3px] top-[3px] w-1.5 h-1.5 rounded-full bg-paper block" />
+              </span>
+              <span>Brand-o-checker</span>
+            </a>
+
+            <span className="hidden lg:inline-block h-4 w-px bg-line-strong" aria-hidden="true" />
+
+            <nav aria-label="Navegação principal" className="hidden md:flex items-center gap-6 text-[13.5px] text-mute">
+              <a href="#enviar" className="hover:text-ink transition-colors">
+                Workspace
               </a>
-            </li>
-            <li>
-              <a href="#diagnostico" className="hover:text-[#0B2E25] transition-colors">
+              <a href="#diagnostico" className="hover:text-ink transition-colors">
                 Diagnóstico
               </a>
-            </li>
-          </ul>
+              <a href="#metodologia" className="hover:text-ink transition-colors">
+                Metodologia
+              </a>
+            </nav>
+          </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setShowJsonDrawer(!showJsonDrawer)}
-              className={`hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium transition-colors ${
+              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12.5px] font-medium border transition-colors ${
                 showJsonDrawer
-                  ? 'bg-[#E7E3FB] text-[#0B2E25]'
-                  : 'bg-[#E8E7D5] text-[#0B2E25] hover:bg-[#dedcc7]'
+                  ? 'bg-ink text-paper border-ink'
+                  : 'bg-white text-ink border-line-strong hover:border-ink'
               }`}
             >
-              <Code2 size={15} />
-              <span>Regras JSON</span>
+              <Code2 size={14} />
+              <span>Tokens JSON</span>
+              {tokenCount > 0 && (
+                <span
+                  className={`font-mono text-[11px] tabular-nums px-1.5 py-0.5 rounded ${
+                    showJsonDrawer ? 'bg-white/15 text-white' : 'bg-sunken text-mute'
+                  }`}
+                >
+                  {tokenCount}
+                </span>
+              )}
             </button>
 
             <a
-              href="#enviar"
-              className="inline-flex items-center gap-3.5 pl-[22px] pr-[6px] py-[6px] rounded-full bg-[#0C3B2E] text-white text-[14px] font-medium hover:bg-[#0f4a39] transition-colors"
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12.5px] font-medium bg-white text-ink border border-line-strong hover:border-ink transition-colors"
             >
-              <span>Enviar arquivos</span>
-              <span className="w-[34px] h-[34px] rounded-full bg-[#BEB0F3] text-[#0C3B2E] grid place-items-center">
-                <ArrowRight size={16} />
-              </span>
+              <GitHubIcon size={14} />
+              <span className="hidden sm:inline">GitHub</span>
+              <ArrowUpRight size={13} className="text-mute" />
+            </a>
+
+            <a
+              href="#enviar"
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md bg-ink text-paper text-[12.5px] font-medium hover:bg-ink-hover transition-colors"
+            >
+              <span>Auditar peça</span>
+              <ArrowRight size={14} />
             </a>
           </div>
         </div>
-      </nav>
+      </header>
 
+      {/* DRAWER DE SCHEMA JSON */}
       {showJsonDrawer && (
-        <div className="border-y border-[#D9D8C6] bg-[#E8E7D5]">
-          <div className="max-w-[1200px] mx-auto px-5 sm:px-10 py-5">
+        <div className="border-b border-line bg-sunken">
+          <div className="max-w-[1280px] mx-auto px-5 sm:px-10 py-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-              <span className="text-[14px] font-medium text-[#0B2E25]">
-                Regras do manual / Design System em JSON
-              </span>
-              <div className="flex items-center gap-3 text-[13px]">
+              <div className="flex items-center gap-3">
+                <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-mute">
+                  SCHEMA DE REGRAS
+                </span>
+                <span className="text-[13.5px] font-medium text-ink">
+                  Manual / Design System JSON
+                </span>
+              </div>
+              <div className="flex items-center gap-4 text-[12.5px]">
                 {jsonError ? (
-                  <span className="text-[#8C2620] font-medium">JSON inválido: {jsonError}</span>
+                  <span className="font-mono text-fail">ERRO: {jsonError}</span>
                 ) : (
-                  <span className="text-[#12663F] font-medium">JSON válido</span>
+                  <span className="font-mono text-pass">SCHEMA VÁLIDO</span>
                 )}
                 <button
                   type="button"
                   onClick={() => {
                     setManualLoaded(true);
-                    if (!customManualName) setCustomManualName('regras-personalizadas.json');
+                    if (!customManualName) setCustomManualName('brand-tokens.json');
                     setShowJsonDrawer(false);
                   }}
-                  className="text-[#0B2E25] font-medium underline underline-offset-4"
+                  className="text-ink font-medium underline underline-offset-4 hover:opacity-70"
                 >
                   Aplicar e fechar
                 </button>
@@ -933,624 +1018,827 @@ export default function App() {
               }}
               rows={10}
               spellCheck={false}
-              className="w-full bg-white text-[#0B2E25] border border-[#0B2E25]/20 rounded-[18px] p-4 font-mono text-xs focus:outline-none focus:border-[#0C3B2E] leading-relaxed"
+              className="w-full bg-white text-ink border border-line-strong rounded-lg p-4 font-mono text-[12px] focus:outline-none focus:border-ink leading-relaxed"
             />
           </div>
         </div>
       )}
 
-      <main className="max-w-[1200px] mx-auto px-5 sm:px-10">
-        <section
-          id="enviar"
-          className="grid grid-cols-1 lg:grid-cols-[1.05fr_0.95fr] gap-8 lg:gap-[72px] items-center pt-6 pb-16 lg:pb-24"
-        >
-          <div>
-            <span className="inline-block bg-[#D3E7F7] text-[#0B2E25] px-[14px] py-[5px] rounded-full text-[13px] font-medium mb-[22px]">
-              Prova de conceito
-            </span>
-
-            <h1 className="font-light tracking-[-0.035em] leading-[1.04] text-[clamp(38px,5.2vw,68px)] max-w-[12em]">
-              Confira se a sua peça segue o manual de marca
-            </h1>
-
-            <p className="mt-6 mb-8 max-w-[34em] text-[#5B6F67] text-[17px]">
-              Envie o manual (PDF/JSON) ou cole a URL pública do seu Design System, suba as peças e receba um diagnóstico de aderência cromática e contraste.
-            </p>
-
-            <ol className="list-none p-0 m-0 grid gap-3 mb-7">
-              <li className="flex items-center gap-3.5 text-[16px]">
-                <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
-                  1
+      <main className="flex-1">
+        {/* HERO + WORKSPACE DE ENTRADA */}
+        <section id="enviar" className="border-b border-line">
+          <div className="max-w-[1280px] mx-auto px-5 sm:px-10 py-12 lg:py-20 grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-10 lg:gap-16 items-start">
+            <div className="lg:pt-2">
+              <div className="flex items-center gap-3 mb-7">
+                <span className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.12em] text-mute border border-line-strong bg-white px-2.5 py-1 rounded">
+                  <span className="w-1.5 h-1.5 rounded-full bg-pass" />
+                  Brand Governance Engine
                 </span>
-                <span>Envie o manual (PDF/JSON) ou informe a URL do Design System.</span>
-              </li>
-              <li className="flex items-center gap-3.5 text-[16px]">
-                <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
-                  2
+                <span className="eyebrow">
+                  CIEDE2000 · WCAG 2.1
                 </span>
-                <span>Envie uma ou várias peças em PNG, JPG ou WebP.</span>
-              </li>
-              <li className="flex items-center gap-3.5 text-[16px]">
-                <span className="w-7 h-7 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium grid place-items-center shrink-0">
-                  3
-                </span>
-                <span>Clique em Analisar e leia o diagnóstico.</span>
-              </li>
-            </ol>
+              </div>
 
-            <p className="text-[14px] text-[#5B6F67] max-w-[34em]">
-              Medido nos pixels: cores dominantes, posição média e contraste WCAG. Estimado ou dependente de IA: presença da logo e tipografia.
-            </p>
-          </div>
+              <h1 className="font-normal tracking-[-0.04em] leading-[1.02] text-[clamp(38px,5.1vw,66px)] max-w-[13em] text-ink">
+                Auditoria objetiva de aderência para sistemas de marca.
+              </h1>
 
-          <div className="bg-[#E8E7D5] rounded-[28px] p-5 sm:p-6 grid gap-3.5">
-            <div className="flex items-center justify-between gap-2 px-1.5 pt-1">
-              <h2 className="text-[22px] font-medium tracking-[-0.02em]">Seus arquivos</h2>
-              {(manualLoaded || assets.length > 0) && (
+              <p className="mt-6 mb-7 max-w-[36em] text-mute text-[16.5px] leading-[1.55]">
+                Converta manuais em PDF, tokens JSON ou URLs públicas de Design Systems em regras verificáveis. Inspecione desvios cromáticos por pixel, distribuição de paleta e contraste de bordas antes da publicação.
+              </p>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-3 mb-10">
                 <button
                   type="button"
-                  onClick={handleReset}
-                  className="text-[12.5px] text-[#5B6F67] hover:text-[#0B2E25] underline underline-offset-4"
+                  onClick={handleLoadSample}
+                  disabled={isAnalyzing}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-ink text-paper text-[13.5px] font-medium hover:bg-ink-hover transition-colors disabled:opacity-40"
                 >
-                  Limpar tudo
+                  <Sparkles size={15} />
+                  <span>Ver com um exemplo</span>
                 </button>
+                <span className="text-[12.5px] text-mute">Manual e peças fictícios, nada precisa ser enviado.</span>
+              </div>
+
+              {/* PIPELINE EM 3 PASSOS COM RIGOR EDITORIAL */}
+              <div className="border-t border-line pt-6 grid grid-cols-1 sm:grid-cols-3 gap-5 mb-8">
+                <div>
+                  <div className="font-mono text-[11px] text-faint mb-1.5">01 / SISTEMA</div>
+                  <p className="text-[13.5px] text-ink leading-snug">
+                    Extraia tokens de um manual PDF, schema JSON ou URL pública de Design System.
+                  </p>
+                </div>
+                <div>
+                  <div className="font-mono text-[11px] text-faint mb-1.5">02 / PEÇAS</div>
+                  <p className="text-[13.5px] text-ink leading-snug">
+                    Suba um criativo isolado ou um lote completo de campanha em PNG, JPG ou WebP.
+                  </p>
+                </div>
+                <div>
+                  <div className="font-mono text-[11px] text-faint mb-1.5">03 / TELEMETRIA</div>
+                  <p className="text-[13.5px] text-ink leading-snug">
+                    Leia o mapa de desvios ΔE2000, contraste WCAG e exporte o parecer técnico em Markdown.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[12.5px] text-mute font-mono">
+                <span>Processamento local em Canvas 2D</span>
+                <span className="text-line-strong">·</span>
+                <a
+                  href={GITHUB_REPO_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-ink hover:underline underline-offset-4"
+                >
+                  <span>github.com/Will-jr1/brand-o-checker</span>
+                  <ArrowUpRight size={13} />
+                </a>
+              </div>
+            </div>
+
+            {/* PAINEL DE INPUT */}
+            <div className="bg-white border border-line rounded-xl p-5 sm:p-6 grid gap-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-line-soft">
+                <div>
+                  <div className="eyebrow">
+                    INPUT DE AUDITORIA
+                  </div>
+                  <h2 className="text-[18px] font-medium tracking-[-0.02em] text-ink">
+                    Regras &amp; Peças
+                  </h2>
+                </div>
+                {(manualLoaded || assets.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="font-mono text-[11.5px] text-mute hover:text-ink underline underline-offset-4"
+                  >
+                    Limpar sessão
+                  </button>
+                )}
+              </div>
+
+              {/* SELETOR DE FONTE */}
+              <div
+                className="grid grid-cols-2 bg-sunken p-1 rounded-lg border border-line-soft"
+                role="tablist"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceType === 'file'}
+                  onClick={() => setSourceType('file')}
+                  className={`py-1.5 px-3 rounded-md text-[12.5px] font-medium transition-colors ${
+                    sourceType === 'file'
+                      ? 'bg-ink text-paper'
+                      : 'text-mute hover:text-ink'
+                  }`}
+                >
+                  Manual (PDF / JSON)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceType === 'url'}
+                  onClick={() => setSourceType('url')}
+                  className={`py-1.5 px-3 rounded-md text-[12.5px] font-medium transition-colors ${
+                    sourceType === 'url'
+                      ? 'bg-ink text-paper'
+                      : 'text-mute hover:text-ink'
+                  }`}
+                >
+                  URL do Design System
+                </button>
+              </div>
+
+              {sourceType === 'file' ? (
+                <>
+                  <UploadDropzone
+                    icon={<FileText size={18} />}
+                    title="Manual de marca ou Tokens"
+                    hint="PDF ou JSON · arquivo único"
+                    accept={isManualFile}
+                    rejectMessage="Formato não suportado. Envie um arquivo .pdf ou .json."
+                    onFile={(f) => void processManualFile(f)}
+                    onBrowse={() => manualInputRef.current?.click()}
+                    busy={manualStatus.state === 'loading'}
+                    busyLabel={manualStatus.message}
+                    loadedLabel={customManualName}
+                  />
+                  <input
+                    ref={manualInputRef}
+                    type="file"
+                    accept=".pdf,.json"
+                    onChange={handleManualFileUpload}
+                    className="hidden"
+                  />
+
+                  <label className="flex items-center gap-2.5 px-1 text-[12.5px] text-mute cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={useAiReading}
+                      onChange={(e) => setUseAiReading(e.target.checked)}
+                      className="accent-ink rounded"
+                    />
+                    <span>Usar extração assistida por IA (padrão: leitura determinística local)</span>
+                  </label>
+                </>
+              ) : (
+                <div className="bg-paper rounded-lg p-4 grid gap-3 border border-line">
+                  <div className="flex items-start gap-2.5 text-[14px] font-medium text-ink">
+                    <span className="w-8 h-8 rounded-md bg-white border border-line text-ink grid place-items-center shrink-0">
+                      <Globe size={16} />
+                    </span>
+                    <div>
+                      <div>URL pública do Design System</div>
+                      <div className="text-[12px] font-normal text-mute">
+                        Lê variáveis CSS, tokens JSON, paleta e tipografia de documentações abertas
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={dsUrlInput}
+                      onChange={(e) => setDsUrlInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleReadDesignSystemUrl();
+                        }
+                      }}
+                      placeholder="https://designsystem.suamarca.com.br"
+                      className="flex-1 min-w-0 bg-white text-ink placeholder:text-faint px-3 py-2 rounded-md text-[13px] border border-line-strong focus:outline-none focus:border-ink"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleReadDesignSystemUrl()}
+                      disabled={!dsUrlInput.trim() || manualStatus.state === 'loading'}
+                      className="px-4 py-2 rounded-md bg-ink text-paper text-[12.5px] font-medium hover:bg-ink-hover transition-colors disabled:opacity-40 shrink-0"
+                    >
+                      {manualStatus.state === 'loading' ? 'Lendo…' : 'Extrair'}
+                    </button>
+                  </div>
+
+                  {manualLoaded && customManualName && (
+                    <div className="font-mono text-[11.5px] text-pass truncate">
+                      CARREGADO: {customManualName}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {manualStatus.state !== 'idle' && manualStatus.state !== 'loading' && (
+                <div
+                  className={`px-3.5 py-2.5 rounded-lg text-[12.5px] border ${
+                    manualStatus.state === 'error'
+                      ? 'bg-fail-bg text-fail border-fail/20'
+                      : 'bg-sunken text-ink border-line-strong'
+                  }`}
+                >
+                  {manualStatus.message}
+                </div>
+              )}
+
+              <UploadDropzone
+                icon={<ImageIcon size={18} />}
+                title="Peças para auditoria"
+                hint="PNG, JPG ou WebP · peça única ou lote"
+                accept={isImageFile}
+                acceptFiles={filterImageFiles}
+                rejectMessage="Formato não suportado. Envie PNG, JPG ou WebP."
+                onFile={(f) => void handleAssetsBatch([f])}
+                onFiles={(fs) => void handleAssetsBatch(fs)}
+                onBrowse={() => assetInputRef.current?.click()}
+                loadedItems={assets.map((a) => ({ id: a.id, name: a.name }))}
+                onRemoveItem={isAnalyzing ? undefined : handleRemoveAsset}
+              />
+              <input
+                ref={assetInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                multiple
+                onChange={handleAssetInputChange}
+                className="hidden"
+              />
+
+              <div className="pt-2 border-t border-line-soft flex items-center justify-between gap-4 flex-wrap">
+                <span className="text-[12.5px] text-mute" role="status">
+                  {statusHelperText}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void runBatchAudit(assets, activeRules);
+                    document.getElementById('diagnostico')?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  disabled={isAnalyzing || !readyToAnalyze}
+                  className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-md bg-ink text-paper text-[13.5px] font-medium hover:bg-ink-hover transition-colors disabled:opacity-35 disabled:cursor-not-allowed ml-auto"
+                >
+                  <span>
+                    {isAnalyzing
+                      ? 'Auditando…'
+                      : assets.length > 1
+                      ? `Auditar lote (${assets.length})`
+                      : 'Executar auditoria'}
+                  </span>
+                  {isAnalyzing ? (
+                    <RefreshCw size={14} className="animate-spin" />
+                  ) : (
+                    <ArrowRight size={15} />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* RAIO-X DO MANUAL */}
+        {manualXray && (
+          <section id="raio-x" className="border-b border-line py-16 bg-white/50">
+            <div className="max-w-[1280px] mx-auto px-5 sm:px-10">
+              <div className="eyebrow mb-3">
+                INSPEÇÃO DE TOKENS
+              </div>
+              <ManualXrayPanel
+                xray={manualXray}
+                file={manualFile}
+                rules={activeRules}
+                onRulesChange={(next) => setRulesJsonText(JSON.stringify(next, null, 2))}
+              />
+            </div>
+          </section>
+        )}
+
+        {/* DIAGNÓSTICO */}
+        <section id="diagnostico" className="border-b border-line py-16 lg:py-20">
+          <div className="max-w-[1280px] mx-auto px-5 sm:px-10">
+            <div className="flex justify-between items-end gap-5 flex-wrap mb-8 pb-5 border-b border-line">
+              <div>
+                <div className="eyebrow mb-2">
+                  RELATÓRIO DE CONFORMIDADE
+                </div>
+                <h2 className="font-normal tracking-[-0.035em] leading-[1.05] text-[clamp(28px,3.4vw,42px)] text-ink">
+                  Diagnóstico
+                </h2>
+              </div>
+
+              {hasAnalyzed && (
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  {assets.length > 1 && (
+                    <div
+                      className="inline-flex bg-sunken rounded-md p-0.5 border border-line-strong"
+                      role="group"
+                      aria-label="Modo de exibição"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('single')}
+                        className={`px-3 py-1.5 rounded text-[12.5px] font-medium transition-colors ${
+                          viewMode === 'single'
+                            ? 'bg-ink text-paper'
+                            : 'text-mute hover:text-ink'
+                        }`}
+                      >
+                        Individual
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('batch')}
+                        className={`px-3 py-1.5 rounded text-[12.5px] font-medium transition-colors tabular-nums ${
+                          viewMode === 'batch'
+                            ? 'bg-ink text-paper'
+                            : 'text-mute hover:text-ink'
+                        }`}
+                      >
+                        Lote ({assets.length})
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
+                    className="px-3.5 py-2 rounded-md bg-white border border-line-strong text-ink text-[12.5px] font-medium hover:border-ink transition-colors"
+                  >
+                    {showBoundingBoxes ? 'Ocultar pins' : 'Mostrar pins'}
+                  </button>
+
+                  {activeResult && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMarkdownReport()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white border border-line-strong text-ink text-[12.5px] font-medium hover:border-ink transition-colors"
+                      >
+                        {copiedReport ? (
+                          <>
+                            <Check size={14} className="text-pass" />
+                            <span>Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={14} />
+                            <span>Copiar parecer</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadReport}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-ink text-paper text-[12.5px] font-medium hover:bg-ink-hover transition-colors"
+                      >
+                        <Download size={14} />
+                        <span>Baixar .md</span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="px-2 py-2 text-[12.5px] text-mute hover:text-ink underline underline-offset-4"
+                  >
+                    Nova auditoria
+                  </button>
+                </div>
               )}
             </div>
 
-            {/* SELETOR DE FONTE: ARQUIVO VS URL DO DESIGN SYSTEM */}
-            <div className="inline-flex bg-[#dcdbc6] rounded-full p-1 w-fit" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sourceType === 'file'}
-                onClick={() => setSourceType('file')}
-                className={`px-3.5 py-1 rounded-full text-[12.5px] font-medium transition-colors ${
-                  sourceType === 'file' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67] hover:text-[#0B2E25]'
-                }`}
-              >
-                Arquivo (PDF / JSON)
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sourceType === 'url'}
-                onClick={() => setSourceType('url')}
-                className={`px-3.5 py-1 rounded-full text-[12.5px] font-medium transition-colors ${
-                  sourceType === 'url' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67] hover:text-[#0B2E25]'
-                }`}
-              >
-                URL do Design System
-              </button>
-            </div>
-
-            {sourceType === 'file' ? (
-              <>
-                <UploadDropzone
-                  tone="emerald"
-                  icon={<FileText size={19} />}
-                  title="Manual de marca"
-                  hint="PDF ou JSON, um arquivo"
-                  accept={isManualFile}
-                  rejectMessage="Formato não suportado. Envie um .pdf ou .json."
-                  onFile={(f) => void processManualFile(f)}
-                  onBrowse={() => manualInputRef.current?.click()}
-                  busy={manualStatus.state === 'loading'}
-                  busyLabel={manualStatus.message}
-                  loadedLabel={customManualName}
-                />
-                <input
-                  ref={manualInputRef}
-                  type="file"
-                  accept=".pdf,.json"
-                  onChange={handleManualFileUpload}
-                  className="hidden"
-                />
-
-                <label className="flex items-center gap-2 px-2 text-[12.5px] text-[#5B6F67] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={useAiReading}
-                    onChange={(e) => setUseAiReading(e.target.checked)}
-                    className="accent-[#0C3B2E] rounded"
-                  />
-                  <span>Usar leitura de PDF por IA (sem marcar: leitura local gratuita de tokens)</span>
-                </label>
-              </>
+            {!hasAnalyzed ? (
+              <div className="bg-white border border-line rounded-xl p-10 sm:p-16 text-center">
+                <div className="w-11 h-11 rounded-lg bg-sunken border border-line text-ink grid place-items-center mx-auto mb-5">
+                  <Upload size={19} />
+                </div>
+                <h3 className="text-[19px] font-medium tracking-[-0.02em] text-ink">
+                  Aguardando execução da auditoria
+                </h3>
+                <p className="text-[14.5px] text-mute max-w-[36em] mx-auto mt-2 mb-7">
+                  Carregue o manual de marca ou URL do Design System, adicione uma ou mais peças e execute a auditoria para inspecionar desvios ΔE2000, contraste WCAG nas bordas e pins cromáticos.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <a
+                    href="#enviar"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-ink text-paper text-[13px] font-medium hover:bg-ink-hover transition-colors"
+                  >
+                    <span>Configurar entrada</span>
+                    <ArrowRight size={14} />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleLoadSample}
+                    disabled={isAnalyzing}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-white border border-line-strong hover:border-ink text-ink text-[13px] font-medium transition-colors disabled:opacity-40"
+                  >
+                    <Sparkles size={14} />
+                    <span>Ver com um exemplo</span>
+                  </button>
+                </div>
+              </div>
             ) : (
-              <div className="bg-white rounded-[20px] p-4 grid gap-2.5 border border-[#0C3B2E]/15">
-                <div className="flex items-center gap-2 text-[14.5px] font-medium text-[#0B2E25]">
-                  <span className="w-8 h-8 rounded-xl bg-[#D5F0E2] text-[#0C3B2E] grid place-items-center shrink-0">
-                    <Globe size={17} />
-                  </span>
-                  <div>
-                    <div>URL pública do Design System</div>
-                    <div className="text-[12px] font-normal text-[#5B6F67]">
-                      Lê variáveis CSS, tokens JSON, cores e fontes de páginas públicas
+              <>
+                {viewMode === 'batch' && assets.length > 1 && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 bg-white border border-line rounded-xl overflow-hidden mb-5 divide-y md:divide-y-0 md:divide-x divide-line">
+                    <div className="p-6 flex flex-col justify-between min-h-[124px]">
+                      <span className="eyebrow">
+                        VOLUME AUDITADO
+                      </span>
+                      <div className="mt-4 flex items-baseline gap-2">
+                        <b className="font-normal tracking-[-0.04em] leading-none text-[42px] tabular-nums text-ink">
+                          {batchSummary.count}
+                        </b>
+                        <span className="text-[13.5px] text-mute">peças</span>
+                      </div>
+                    </div>
+
+                    <div className="p-6 bg-ink text-paper flex flex-col justify-between min-h-[124px]">
+                      <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-white/60">
+                        ADERÊNCIA MÉDIA {activeRules.brand ? `· ${activeRules.brand.toUpperCase()}` : ''}
+                      </span>
+                      <div className="mt-4 flex items-baseline gap-1.5">
+                        <b className="font-normal tracking-[-0.04em] leading-none text-[42px] tabular-nums">
+                          {batchSummary.avgScore}
+                        </b>
+                        <span className="font-mono text-[14px] text-white/60">/100</span>
+                      </div>
+                    </div>
+
+                    <div className="p-6 flex flex-col justify-between min-h-[124px]">
+                      <span className="eyebrow">
+                        REQUEREM REVISÃO (&lt; {SCORE_PASS})
+                      </span>
+                      <div className="mt-4 flex items-baseline gap-2">
+                        <b className="font-normal tracking-[-0.04em] leading-none text-[42px] tabular-nums text-ink">
+                          {batchSummary.needsAdjustment}
+                        </b>
+                        <span className="text-[13.5px] text-mute">
+                          {batchSummary.needsAdjustment === 1 ? 'peça' : 'peças'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  className={`grid gap-5 items-start ${
+                    viewMode === 'batch' && assets.length > 1
+                      ? 'grid-cols-1 lg:grid-cols-[290px_1fr]'
+                      : 'grid-cols-1'
+                  }`}
+                >
+                  {viewMode === 'batch' && assets.length > 1 && (
+                    <div className="bg-white border border-line rounded-xl p-2 grid gap-1">
+                      <div className="px-2.5 py-1.5 eyebrow">
+                        Fila do lote
+                      </div>
+                      {assets.map((item) => {
+                        const isSelected = item.id === activeAsset?.id;
+                        const score = item.result?.totalScore ?? null;
+                        const c1 = item.result?.pixelData.colors[0]?.extractedHex || '#171717';
+                        const c2 = item.result?.pixelData.colors[1]?.extractedHex || '#D4D4CC';
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setActiveAssetId(item.id);
+                              setActiveAnnotationId(null);
+                            }}
+                            className={`w-full flex items-center gap-3 p-2 rounded-lg text-left text-[13.5px] transition-colors ${
+                              isSelected
+                                ? 'bg-sunken ring-1 ring-ink'
+                                : 'hover:bg-paper'
+                            }`}
+                          >
+                            <span
+                              className="w-9 h-9 rounded-md shrink-0 block border border-black/10"
+                              style={{ background: `linear-gradient(135deg, ${c1}, ${c2})` }}
+                            />
+                            <span className="truncate font-medium text-ink">{item.name}</span>
+                            {score !== null && (
+                              <span
+                                className={`ml-auto font-mono text-[11.5px] font-medium tabular-nums px-2 py-0.5 rounded shrink-0 ${getScoreChipClass(
+                                  score
+                                )}`}
+                              >
+                                {score}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="bg-white border border-line rounded-xl p-5 sm:p-7 grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-7 items-start">
+                    <div>
+                      {!activeAsset?.dataUrl || activeAsset?.error ? (
+                        <div className="rounded-lg bg-paper border border-line p-8 text-center">
+                          <p className="text-[14.5px] font-medium">
+                            {activeAsset?.error || 'Não foi possível exibir a imagem.'}
+                          </p>
+                        </div>
+                      ) : (
+                        <DeviationViewer
+                          src={activeAsset.dataUrl}
+                          alt={activeAsset.name}
+                          palette={activeRules.palette?.colors ?? []}
+                          toleranceDeltaE={
+                            activeRules.palette?.toleranceDeltaE ?? DEFAULT_TOLERANCE_DE
+                          }
+                        >
+                          {showBoundingBoxes &&
+                            activeResult?.annotations?.map((ann) => {
+                              const active = activeAnnotationId === ann.id;
+                              const pinStyle =
+                                ann.type === 'fail'
+                                  ? 'bg-fail text-white border-white/40'
+                                  : ann.type === 'warn'
+                                  ? 'bg-warn-strong text-white border-white/40'
+                                  : 'bg-ink text-white border-white/40';
+
+                              return (
+                                <button
+                                  key={ann.id}
+                                  type="button"
+                                  onClick={() => setActiveAnnotationId(active ? null : ann.id)}
+                                  style={{
+                                    top: ann.box.top,
+                                    left: ann.box.left
+                                  }}
+                                  className={`-translate-x-1/2 -translate-y-1/2 absolute inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[10.5px] font-medium whitespace-nowrap shadow-sm transition-transform ${pinStyle} ${
+                                    active
+                                      ? 'scale-110 ring-2 ring-ink ring-offset-1 z-20'
+                                      : 'z-10 hover:scale-105'
+                                  }`}
+                                >
+                                  <MapPin size={10} />
+                                  <span>{ann.label}</span>
+                                </button>
+                              );
+                            })}
+                        </DeviationViewer>
+                      )}
+
+                      {activeResult && activeResult.annotations.length > 0 && (
+                        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {activeResult.annotations.map((ann) => {
+                            const active = activeAnnotationId === ann.id;
+                            return (
+                              <button
+                                key={ann.id}
+                                type="button"
+                                onClick={() => {
+                                  setShowBoundingBoxes(true);
+                                  setActiveAnnotationId(active ? null : ann.id);
+                                }}
+                                className={`text-left p-3 rounded-lg border transition-colors ${
+                                  active
+                                    ? 'bg-ink text-paper border-ink'
+                                    : 'bg-paper text-ink border-line-soft hover:border-ink/40'
+                                }`}
+                              >
+                                <div className="font-mono text-[12px] font-medium">{ann.label}</div>
+                                <div
+                                  className={`text-[12px] mt-1 leading-snug ${
+                                    active ? 'text-white/75' : 'text-mute'
+                                  }`}
+                                >
+                                  {ann.detail}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="flex items-start justify-between gap-3 pb-4 border-b border-line-soft">
+                        <div className="min-w-0">
+                          <div className="eyebrow mb-1">
+                            PEÇA AUDITADA
+                            {activeResult
+                              ? ` · ${activeResult.pixelData.dimensions.width}×${activeResult.pixelData.dimensions.height}PX`
+                              : ''}
+                          </div>
+                          <h3 className="text-[19px] font-medium tracking-[-0.02em] truncate text-ink">
+                            {activeAsset?.name}
+                          </h3>
+                        </div>
+
+                        {activeResult && overallStatus && (
+                          <div className="text-right shrink-0">
+                            <div className="font-normal tracking-[-0.04em] leading-none text-[32px] tabular-nums text-ink">
+                              {activeResult.totalScore}
+                              <span className="font-mono text-[12px] text-faint">/100</span>
+                            </div>
+                            <span
+                              className={`mt-1.5 inline-block font-mono text-[10.5px] uppercase tracking-[0.06em] px-2 py-0.5 rounded ${
+                                getStatusBadge(overallStatus).className
+                              }`}
+                            >
+                              {getStatusBadge(overallStatus).label}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {activeResult?.measurements && (
+                        <p className="font-mono text-[11.5px] text-mute mt-3 leading-relaxed">
+                          PESOS APLICADOS:{' '}
+                          {[
+                            activeResult.measurements.weights.adherence > 0 &&
+                              `PALETA ${activeResult.measurements.weights.adherence}%`,
+                            activeResult.measurements.weights.proportion > 0 &&
+                              `PROPORÇÃO ${activeResult.measurements.weights.proportion}%`,
+                            activeResult.measurements.weights.contrast > 0 &&
+                              `CONTRASTE ${activeResult.measurements.weights.contrast}%`
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}{' '}
+                          (itens qualitativos não entram no score)
+                        </p>
+                      )}
+
+                      {activeResult && (
+                        <>
+                          <ul className="list-none p-0 divide-y divide-line-soft my-5 border-y border-line-soft">
+                            {activeResult.checklist.map((item) => {
+                              const badge = getStatusBadge(item.status);
+                              const notMeasured = item.measured === false;
+                              return (
+                                <li
+                                  key={item.id}
+                                  className={`grid grid-cols-[20px_1fr] gap-3 py-3.5 text-[14px] ${
+                                    notMeasured ? 'opacity-65' : ''
+                                  }`}
+                                >
+                                  {notMeasured ? (
+                                    <Info size={16} className="text-faint shrink-0 mt-0.5" />
+                                  ) : (
+                                    badge.icon
+                                  )}
+                                  <div>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <b className="font-medium text-ink">{item.title}</b>
+                                      <span className="font-mono text-[11.5px] text-mute">
+                                        {item.metric}
+                                      </span>
+                                      {notMeasured && (
+                                        <span className="font-mono text-[10px] uppercase tracking-[0.06em] px-1.5 py-0.5 rounded bg-sunken text-mute">
+                                          Fora da nota
+                                        </span>
+                                      )}
+                                      {item.ruleRef && (
+                                        <span
+                                          title={item.ruleRef.text}
+                                          className="font-mono text-[10px] uppercase tracking-[0.06em] px-1.5 py-0.5 rounded bg-ink text-paper"
+                                        >
+                                          Manual p. {item.ruleRef.page}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="block text-mute text-[13px] mt-1 leading-relaxed">
+                                      {item.description}
+                                    </span>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+
+                          {activeResult.measurements && (
+                            <MeasurementPanel m={activeResult.measurements} />
+                          )}
+
+                          <div className="mt-5">
+                            <div className="eyebrow mb-2">
+                              SWATCHES EXTRAÍDOS
+                            </div>
+                            <div className="flex gap-1.5 flex-wrap" aria-label="Cores extraídas da peça">
+                              {activeResult.pixelData.colors.map((c, idx) => (
+                                <div
+                                  key={idx}
+                                  className="inline-flex items-center gap-2 font-mono text-[11.5px] bg-paper border border-line rounded-md py-1 pl-1.5 pr-2.5 tabular-nums"
+                                >
+                                  <span
+                                    className="w-3.5 h-3.5 rounded-[3px] border border-black/15 inline-block"
+                                    style={{ backgroundColor: c.extractedHex }}
+                                  />
+                                  <span className="text-ink">{c.extractedHex}</span>
+                                  <span className="text-faint">ΔE {c.deltaE}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
+              </>
+            )}
+          </div>
+        </section>
 
-                <div className="flex gap-2">
-                  <input
-                    type="url"
-                    value={dsUrlInput}
-                    onChange={(e) => setDsUrlInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleReadDesignSystemUrl();
-                      }
-                    }}
-                    placeholder="https://designsystem.suamarca.com.br"
-                    className="flex-1 min-w-0 bg-[#F1F0E4] text-[#0B2E25] placeholder:text-[#5B6F67]/70 px-3.5 py-2 rounded-full text-[13.5px] border border-[#0B2E25]/15 focus:outline-none focus:border-[#0C3B2E]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleReadDesignSystemUrl()}
-                    disabled={!dsUrlInput.trim() || manualStatus.state === 'loading'}
-                    className="px-4 py-2 rounded-full bg-[#0C3B2E] text-white text-[13px] font-medium hover:bg-[#0f4a39] transition-colors disabled:opacity-40 shrink-0"
-                  >
-                    {manualStatus.state === 'loading' ? 'Lendo…' : 'Ler URL'}
-                  </button>
+        {/* METODOLOGIA & ESCOPO TÉCNICO */}
+        <section id="metodologia" className="py-16 lg:py-20">
+          <div className="max-w-[1280px] mx-auto px-5 sm:px-10">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
+              <div>
+                <div className="eyebrow mb-2">
+                  ESPECIFICAÇÃO TÉCNICA
                 </div>
-
-                {manualLoaded && customManualName && (
-                  <div className="text-[12px] text-[#12663F] font-medium truncate">
-                    Carregado: {customManualName}
-                  </div>
-                )}
+                <h2 className="font-normal tracking-[-0.035em] leading-[1.06] text-[clamp(26px,3vw,38px)] text-ink">
+                  Metodologia transparente, limites explícitos.
+                </h2>
               </div>
-            )}
 
-            {manualStatus.state !== 'idle' && manualStatus.state !== 'loading' && (
-              <div
-                className={`px-3.5 py-2.5 rounded-[16px] text-[12.5px] ${
-                  manualStatus.state === 'error'
-                    ? 'bg-[#F8D9D6] text-[#8C2620]'
-                    : 'bg-[#FBEBC8] text-[#7A5200]'
-                }`}
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-white border border-line-strong hover:border-ink text-[13px] font-medium text-ink transition-colors w-fit"
               >
-                {manualStatus.message}
+                <GitHubIcon size={15} />
+                <span>Inspecionar código no GitHub</span>
+                <ArrowUpRight size={14} className="text-mute" />
+              </a>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 bg-white border border-line rounded-xl divide-y md:divide-y-0 md:divide-x divide-line">
+              <div className="p-6 sm:p-8">
+                <div className="eyebrow mb-3">
+                  01 · MEDIDO NO PIXEL
+                </div>
+                <h3 className="text-[16.5px] font-medium text-ink mb-2">
+                  Cromatografia perceptual
+                </h3>
+                <p className="text-[13.5px] text-mute leading-relaxed">
+                  Calcula aderência de paleta em espaço CIE Lab via <strong className="font-medium text-ink">CIEDE2000 (ΔE)</strong>, proporção de uso por token e contraste WCAG nas transições de borda.
+                </p>
               </div>
-            )}
 
-            <UploadDropzone
-              tone="sky"
-              icon={<ImageIcon size={19} />}
-              title="Peças para analisar"
-              hint="PNG, JPG ou WebP, uma ou várias"
-              accept={isImageFile}
-              acceptFiles={filterImageFiles}
-              rejectMessage="Formato não suportado. Envie PNG, JPG ou WebP."
-              onFile={(f) => void handleAssetsBatch([f])}
-              onFiles={(fs) => void handleAssetsBatch(fs)}
-              onBrowse={() => assetInputRef.current?.click()}
-              loadedItems={assets.map((a) => a.name)}
-            />
-            <input
-              ref={assetInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              multiple
-              onChange={handleAssetInputChange}
-              className="hidden"
-            />
+              <div className="p-6 sm:p-8">
+                <div className="eyebrow mb-3">
+                  02 · GOVERNANÇA EDITÁVEL
+                </div>
+                <h3 className="text-[16.5px] font-medium text-ink mb-2">
+                  Schema JSON auditável
+                </h3>
+                <p className="text-[13.5px] text-mute leading-relaxed">
+                  Toda regra extraída de PDF ou URL de Design System fica exposta em JSON aberto e rastreável por página, permitindo calibrar tolerâncias antes da validação em lote.
+                </p>
+              </div>
 
-            <div className="flex items-center gap-4 flex-wrap px-1 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  void runBatchAudit(assets, activeRules);
-                  document.getElementById('diagnostico')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                disabled={isAnalyzing || !readyToAnalyze}
-                className="inline-flex items-center gap-3.5 pl-[22px] pr-[6px] py-[6px] rounded-full bg-[#0C3B2E] text-white text-[14px] font-medium hover:bg-[#0f4a39] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <span>
-                  {isAnalyzing
-                    ? 'Analisando…'
-                    : assets.length > 1
-                    ? `Analisar ${assets.length} peças`
-                    : 'Analisar'}
-                </span>
-                <span className="w-[34px] h-[34px] rounded-full bg-[#BEB0F3] text-[#0C3B2E] grid place-items-center">
-                  {isAnalyzing ? <RefreshCw size={15} className="animate-spin" /> : <ArrowRight size={16} />}
-                </span>
-              </button>
-
-              <span className="text-[13.5px] text-[#5B6F67]" role="status">
-                {statusHelperText}
-              </span>
+              <div className="p-6 sm:p-8">
+                <div className="eyebrow mb-3">
+                  03 · GUARDRAILS DE SCORE
+                </div>
+                <h3 className="text-[16.5px] font-medium text-ink mb-2">
+                  Sem inferência opaca
+                </h3>
+                <p className="text-[13.5px] text-mute leading-relaxed">
+                  Tipografia em raster, área de respiro da marca e direção de arte são exibidos como lembrete de revisão humana e nunca contaminam a pontuação numérica.
+                </p>
+              </div>
             </div>
           </div>
         </section>
       </main>
 
-      {manualXray && (
-        <section id="raio-x" className="border-t border-[#D9D8C6] pt-[72px] pb-16">
-          <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
-            <ManualXrayPanel
-              xray={manualXray}
-              file={manualFile}
-              rules={activeRules}
-              onRulesChange={(next) => setRulesJsonText(JSON.stringify(next, null, 2))}
-            />
-          </div>
-        </section>
-      )}
+      {/* RODAPÉ EDITORIAL */}
+      <footer className="bg-ink text-paper pt-10 overflow-hidden">
+        <div className="max-w-[1280px] mx-auto px-5 sm:px-10">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-8 border-b border-white/15 text-[13px] text-white/70">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="text-white font-medium">© 2026 Brand-o-checker</span>
+              <span className="text-white/30">/</span>
+              <span>Projetado por Will jr.</span>
+            </div>
 
-      <section id="diagnostico" className="border-t border-[#D9D8C6] pt-[72px] pb-20">
-        <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
-          <div className="flex justify-between items-end gap-5 flex-wrap mb-7">
-            <h2 className="font-light tracking-[-0.035em] leading-[1.04] text-[clamp(30px,3.6vw,46px)]">
-              Diagnóstico
-            </h2>
-
-            {hasAnalyzed && (
-              <div className="flex items-center gap-3 flex-wrap">
-                {assets.length > 1 && (
-                  <div className="inline-flex bg-[#E8E7D5] rounded-full p-1" role="group" aria-label="Modo de exibição">
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('single')}
-                      className={`px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
-                        viewMode === 'single' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67]'
-                      }`}
-                    >
-                      Uma peça
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('batch')}
-                      className={`px-4 py-1.5 rounded-full text-[13.5px] font-medium transition-colors ${
-                        viewMode === 'batch' ? 'bg-[#0C3B2E] text-white' : 'text-[#5B6F67]'
-                      }`}
-                    >
-                      Lote de {assets.length}
-                    </button>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
-                  className="px-4 py-2 rounded-full bg-[#E8E7D5] text-[#0B2E25] text-[13.5px] font-medium hover:bg-[#dedcc7] transition-colors"
-                >
-                  {showBoundingBoxes ? 'Ocultar pins de cor' : 'Mostrar pins de cor'}
-                </button>
-
-                {activeResult && (
-                  <button
-                    type="button"
-                    onClick={handleCopyMarkdownReport}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#0B2E25] text-[13.5px] font-medium hover:bg-[#E8E7D5] transition-colors"
-                  >
-                    {copiedReport ? (
-                      <>
-                        <Check size={15} className="text-[#12663F]" />
-                        <span className="text-[#12663F]">Relatório copiado</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={15} />
-                        <span>Copiar relatório (.md)</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className="text-[14px] text-[#5B6F67] hover:text-[#0B2E25] underline underline-offset-4"
-                >
-                  Recomeçar
-                </button>
-              </div>
-            )}
-          </div>
-
-          {!hasAnalyzed ? (
-            <div className="bg-white/75 border border-dashed border-[#0B2E25]/25 rounded-[28px] p-10 sm:p-16 text-center">
-              <div className="w-12 h-12 rounded-2xl bg-[#E8E7D5] text-[#0C3B2E] grid place-items-center mx-auto mb-5">
-                <Upload size={22} />
-              </div>
-              <h3 className="text-[22px] font-medium tracking-[-0.02em] text-[#0B2E25]">
-                Nenhuma peça analisada ainda
-              </h3>
-              <p className="text-[15px] text-[#5B6F67] max-w-[34em] mx-auto mt-2 mb-7">
-                Suba o manual de marca ou informe a URL do Design System acima, adicione as imagens e clique em{' '}
-                <strong className="font-medium text-[#0B2E25]">Analisar</strong> para ver o cálculo de Delta-E, contraste WCAG e os pins de cor sobre cada peça.
-              </p>
+            <div className="flex items-center gap-5 flex-wrap font-mono text-[12px]">
+              <span className="text-white/50">CIEDE2000 · WCAG 2.1 · CANVAS 2D</span>
               <a
-                href="#enviar"
-                className="inline-flex items-center gap-3.5 pl-[22px] pr-[6px] py-[6px] rounded-full bg-[#0C3B2E] text-white text-[14px] font-medium hover:bg-[#0f4a39] transition-colors"
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-white hover:text-white/80 transition-colors"
               >
-                <span>Ir para envio de arquivos</span>
-                <span className="w-[34px] h-[34px] rounded-full bg-[#BEB0F3] text-[#0C3B2E] grid place-items-center">
-                  <ArrowRight size={16} />
-                </span>
+                <GitHubIcon size={14} />
+                <span>Will-jr1/brand-o-checker</span>
+                <ArrowUpRight size={13} />
               </a>
             </div>
-          ) : (
-            <>
-              {viewMode === 'batch' && assets.length > 1 && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-3.5">
-                  <div className="bg-[#E8E7D5] rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
-                    <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
-                      {batchSummary.count}
-                    </b>
-                    <span className="text-[14px] text-[#5B6F67]">peças analisadas</span>
-                  </div>
-
-                  <div className="bg-[#0C3B2E] text-white rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
-                    <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
-                      {batchSummary.avgScore}%
-                    </b>
-                    <span className="text-[14px] text-white/80">
-                      de aderência média
-                      {activeRules.brand ? ` (${activeRules.brand})` : ''}
-                    </span>
-                  </div>
-
-                  <div className="bg-[#E7E3FB] rounded-[24px] p-6 min-h-[136px] flex flex-col justify-between">
-                    <b className="font-light tracking-[-0.03em] leading-none text-[clamp(34px,4vw,48px)]">
-                      {batchSummary.needsAdjustment}
-                    </b>
-                    <span className="text-[14px] text-[#5B6F67]">
-                      peças abaixo de 85% (ajustes ou atenção)
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div
-                className={`grid gap-3.5 items-start ${
-                  viewMode === 'batch' && assets.length > 1
-                    ? 'grid-cols-1 lg:grid-cols-[300px_1fr]'
-                    : 'grid-cols-1'
-                }`}
-              >
-                {viewMode === 'batch' && assets.length > 1 && (
-                  <div className="grid gap-2">
-                    {assets.map((item) => {
-                      const isSelected = item.id === activeAsset?.id;
-                      const score = item.result?.totalScore ?? null;
-                      const c1 = item.result?.pixelData.colors[0]?.extractedHex || '#0C3B2E';
-                      const c2 = item.result?.pixelData.colors[1]?.extractedHex || '#BEB0F3';
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            setActiveAssetId(item.id);
-                            setActiveAnnotationId(null);
-                          }}
-                          className={`w-full flex items-center gap-3 p-2.5 rounded-[16px] text-left text-[14px] transition-colors ${
-                            isSelected
-                              ? 'bg-white ring-[1.5px] ring-[#0C3B2E]'
-                              : 'bg-white/60 hover:bg-white'
-                          }`}
-                        >
-                          <span
-                            className="w-11 h-11 rounded-[10px] shrink-0 block"
-                            style={{ background: `linear-gradient(135deg, ${c1}, ${c2})` }}
-                          />
-                          <span className="truncate font-medium text-[#0B2E25]">{item.name}</span>
-                          {score !== null && (
-                            <span
-                              className={`ml-auto text-[12.5px] font-semibold px-2.5 py-0.5 rounded-full shrink-0 ${getScoreChipClass(
-                                score
-                              )}`}
-                            >
-                              {score}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="bg-white rounded-[24px] p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-[1.1fr_1fr] gap-6 items-start">
-                  <div>
-                    {!activeAsset?.dataUrl || activeAsset?.error ? (
-                      <div className="rounded-[16px] bg-[#F1F0E4] p-8 text-center">
-                        <p className="text-[15px] font-medium">
-                          {activeAsset?.error || 'Não foi possível exibir a imagem.'}
-                        </p>
-                      </div>
-                    ) : (
-                      <DeviationViewer
-                        src={activeAsset.dataUrl}
-                        alt={activeAsset.name}
-                        palette={activeRules.palette?.colors ?? []}
-                        toleranceDeltaE={activeRules.palette?.toleranceDeltaE ?? DEFAULT_TOLERANCE_DE}
-                      >
-                        {showBoundingBoxes &&
-                          activeResult?.annotations?.map((ann) => {
-                            const active = activeAnnotationId === ann.id;
-                            const pinStyle =
-                              ann.type === 'fail'
-                                ? 'bg-[#FF8A80] text-[#4B0F0B] border-[#4B0F0B]/30'
-                                : ann.type === 'warn'
-                                ? 'bg-[#FFD166] text-[#4A3300] border-[#4A3300]/30'
-                                : 'bg-white text-[#0B2E25] border-[#0B2E25]/25';
-
-                            return (
-                              <button
-                                key={ann.id}
-                                type="button"
-                                onClick={() => setActiveAnnotationId(active ? null : ann.id)}
-                                style={{
-                                  top: ann.box.top,
-                                  left: ann.box.left
-                                }}
-                                className={`-translate-x-1/2 -translate-y-1/2 absolute inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold whitespace-nowrap transition-transform ${pinStyle} ${
-                                  active ? 'scale-110 ring-2 ring-[#0C3B2E] z-20' : 'z-10 hover:scale-105'
-                                }`}
-                              >
-                                <MapPin size={11} />
-                                <span>{ann.label}</span>
-                              </button>
-                            );
-                          })}
-                      </DeviationViewer>
-                    )}
-
-                    {activeResult && activeResult.annotations.length > 0 && (
-                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {activeResult.annotations.map((ann) => {
-                          const active = activeAnnotationId === ann.id;
-                          return (
-                            <button
-                              key={ann.id}
-                              type="button"
-                              onClick={() => {
-                                setShowBoundingBoxes(true);
-                                setActiveAnnotationId(active ? null : ann.id);
-                              }}
-                              className={`text-left p-3 rounded-[14px] transition-colors ${
-                                active
-                                  ? 'bg-[#0C3B2E] text-white'
-                                  : 'bg-[#F1F0E4] text-[#0B2E25] hover:bg-[#E8E7D5]'
-                              }`}
-                            >
-                              <div className="text-[13px] font-medium">{ann.label}</div>
-                              <div
-                                className={`text-[12px] mt-0.5 ${
-                                  active ? 'text-white/80' : 'text-[#5B6F67]'
-                                }`}
-                              >
-                                {ann.detail}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="py-1">
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <h3 className="text-[20px] font-medium tracking-[-0.02em]">
-                        {activeAsset?.name}
-                      </h3>
-                      {activeResult && overallStatus && (
-                        <span
-                          className={`text-[12.5px] font-semibold px-2.5 py-0.5 rounded-full ${
-                            getStatusBadge(overallStatus).className
-                          }`}
-                        >
-                          {activeResult.totalScore}, {getStatusBadge(overallStatus).label}
-                        </span>
-                      )}
-                    </div>
-
-                    {activeResult?.measurements && (
-                      <p className="text-[12.5px] text-[#5B6F67] mt-1.5">
-                        Nota calculada só com o que foi medido:{' '}
-                        {[
-                          activeResult.measurements.weights.adherence > 0 &&
-                            `paleta ${activeResult.measurements.weights.adherence}%`,
-                          activeResult.measurements.weights.proportion > 0 &&
-                            `proporção ${activeResult.measurements.weights.proportion}%`,
-                          activeResult.measurements.weights.contrast > 0 &&
-                            `contraste ${activeResult.measurements.weights.contrast}%`
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                        . Logo, tipografia e tom de voz não entram.
-                      </p>
-                    )}
-
-                    {activeResult && (
-                      <>
-                        <ul className="list-none p-0 grid gap-3 my-5">
-                          {activeResult.checklist.map((item) => {
-                            const badge = getStatusBadge(item.status);
-                            const notMeasured = item.measured === false;
-                            return (
-                              <li
-                                key={item.id}
-                                className={`grid grid-cols-[22px_1fr] gap-2.5 text-[14.5px] ${notMeasured ? 'opacity-75' : ''}`}
-                              >
-                                {notMeasured ? <Info size={18} className="text-[#5B6F67] shrink-0 mt-0.5" /> : badge.icon}
-                                <div>
-                                  <b className="font-medium text-[#0B2E25]">{item.title}</b>{' '}
-                                  <span className="inline text-[12.5px] text-[#5B6F67]">
-                                    ({item.metric})
-                                  </span>
-                                  {notMeasured && (
-                                    <span className="ml-1.5 text-[11px] px-2 py-0.5 rounded-full bg-[#F1F0E4] text-[#5B6F67] whitespace-nowrap">
-                                      Não entra na nota
-                                    </span>
-                                  )}
-                                  {item.ruleRef && (
-                                    <span
-                                      title={item.ruleRef.text}
-                                      className="ml-1.5 text-[11px] px-2 py-0.5 rounded-full bg-[#E7E3FB] text-[#0C3B2E] whitespace-nowrap"
-                                    >
-                                      Manual p. {item.ruleRef.page}
-                                    </span>
-                                  )}
-                                  <span className="block text-[#5B6F67] text-[13.5px] mt-0.5">
-                                    {item.description}
-                                  </span>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-
-                        {activeResult.measurements && <MeasurementPanel m={activeResult.measurements} />}
-
-                        <div className="flex gap-2 flex-wrap" aria-label="Cores extraídas da peça">
-                          {activeResult.pixelData.colors.map((c, idx) => (
-                            <div
-                              key={idx}
-                              className="inline-flex items-center gap-[7px] text-[12.5px] bg-[#F1F0E4] rounded-full py-1 pl-[5px] pr-2.5"
-                            >
-                              <span
-                                className="w-[18px] h-[18px] rounded-full border border-black/15 inline-block"
-                                style={{ backgroundColor: c.extractedHex }}
-                              />
-                              <span>
-                                {c.extractedHex} ΔE {c.deltaE}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-      </section>
-
-      <section className="max-w-[1200px] mx-auto px-5 sm:px-10 mb-[72px]">
-        <div className="bg-[#BEB0F3] rounded-[32px] p-8 sm:p-16 text-center">
-          <h2 className="font-light tracking-[-0.035em] leading-[1.04] text-[clamp(28px,3.6vw,44px)] mb-3.5">
-            Isto é uma prova de conceito
-          </h2>
-          <p className="max-w-[34em] mx-auto text-[16px] text-[#0B2E25]">
-            Esta ferramenta testa a conferência automatizada de peças contra regras de marca. Revise sempre o JSON extraído antes de tomar decisões críticas.
-          </p>
-        </div>
-      </section>
-
-      <footer className="bg-[#0C3B2E] text-[#F1F0E4] rounded-t-[32px] pt-8 overflow-hidden">
-        <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
-          <div className="flex justify-between gap-4 flex-wrap text-[13.5px] opacity-80">
-            <span>© 2026 Brand-o-checker por Will jr.</span>
-            <span>Prova de conceito</span>
           </div>
+
           <div
             aria-hidden="true"
-            className="font-light tracking-[-0.05em] leading-[0.9] whitespace-nowrap mt-7 -mb-[0.06em] text-[clamp(44px,11vw,160px)]"
+            className="font-normal tracking-[-0.055em] leading-[0.88] whitespace-nowrap pt-8 -mb-[0.06em] text-[clamp(44px,11.2vw,164px)] text-white/[0.94] select-none"
           >
             Brand-o-checker
           </div>

@@ -1,14 +1,16 @@
 import { useState } from 'react';
-import type { DragEvent, KeyboardEvent, ReactNode } from 'react';
-import { RefreshCw, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import type { DragEvent, ReactNode } from 'react';
+import { RefreshCw, AlertTriangle, CheckCircle2, X } from 'lucide-react';
 
-type Tone = 'emerald' | 'sky';
+export interface LoadedItem {
+  id: string;
+  name: string;
+}
 
 interface UploadDropzoneProps {
   icon: ReactNode;
   title: string;
   hint: string;
-  tone: Tone;
   accept: (file: File) => boolean;
   acceptFiles?: (files: File[]) => { valid: File[]; rejectedCount: number };
   rejectMessage: string;
@@ -18,14 +20,15 @@ interface UploadDropzoneProps {
   busy?: boolean;
   busyLabel?: string;
   loadedLabel?: string | null;
-  loadedItems?: string[];
+  loadedItems?: LoadedItem[];
+  /** quando presente, cada item carregado ganha um botão de remover */
+  onRemoveItem?: (id: string) => void;
 }
 
 export default function UploadDropzone({
   icon,
   title,
   hint,
-  tone,
   accept,
   acceptFiles,
   rejectMessage,
@@ -35,12 +38,12 @@ export default function UploadDropzone({
   busy = false,
   busyLabel = 'Lendo arquivo…',
   loadedLabel = null,
-  loadedItems = []
+  loadedItems = [],
+  onRemoveItem
 }: UploadDropzoneProps) {
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const surfaceClass = tone === 'emerald' ? 'bg-[#E7E3FB]' : 'bg-[#D3E7F7]';
   const hasLoaded = Boolean(loadedLabel) || loadedItems.length > 0;
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -59,11 +62,7 @@ export default function UploadDropzone({
         setError(rejectMessage);
         return;
       }
-      setError(
-        rejectedCount > 0
-          ? `${rejectedCount} arquivo(s) ignorado(s) por formato inválido.`
-          : null
-      );
+      setError(rejectedCount > 0 ? `${rejectedCount} arquivo(s) ignorado(s) por formato inválido.` : null);
       onFiles(valid);
       return;
     }
@@ -74,34 +73,20 @@ export default function UploadDropzone({
       return;
     }
     setError(null);
-    if (onFiles) {
-      onFiles([file]);
-    } else {
-      onFile(file);
-    }
+    if (onFiles) onFiles([file]);
+    else onFile(file);
   };
 
-  const handleKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (busy) return;
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      onBrowse();
-    }
-  };
+  const stateClass = busy
+    ? 'border-ink/40 opacity-80'
+    : dragging
+    ? 'border-ink bg-sunken'
+    : hasLoaded
+    ? 'border-line-strong'
+    : 'border-dashed border-line-strong hover:border-ink';
 
   return (
     <div
-      role="button"
-      tabIndex={busy ? -1 : 0}
-      aria-disabled={busy}
-      aria-label={`${title}. ${hint}`}
-      onClick={() => {
-        if (!busy) {
-          setError(null);
-          onBrowse();
-        }
-      }}
-      onKeyDown={handleKey}
       onDragOver={(e) => {
         e.preventDefault();
         if (!busy) setDragging(true);
@@ -110,66 +95,75 @@ export default function UploadDropzone({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
       }}
       onDrop={handleDrop}
-      className={`w-full rounded-[20px] border-[1.5px] p-5 text-left transition-all duration-200 ${surfaceClass} ${
-        busy
-          ? 'border-[#0B2E25]/40 opacity-80 cursor-wait'
-          : dragging
-          ? 'border-[#0B2E25] -translate-y-0.5'
-          : hasLoaded
-          ? 'border-solid border-[#0C3B2E] hover:-translate-y-0.5 cursor-pointer'
-          : 'border-dashed border-[#0B2E25]/30 hover:border-[#0B2E25] hover:-translate-y-0.5 cursor-pointer'
-      }`}
+      className={`w-full rounded-xl border bg-paper p-4 transition-colors duration-200 ${stateClass}`}
     >
-      <div className="flex items-center gap-3">
-        <div className="w-[42px] h-[42px] rounded-[12px] bg-white text-[#0B2E25] flex items-center justify-center shrink-0">
-          {busy ? <RefreshCw size={18} className="animate-spin" /> : icon}
-        </div>
-        <div className="min-w-0">
-          <div className="text-[19px] font-medium tracking-[-0.02em] leading-[1.2] text-[#0B2E25]">
+      <button
+        type="button"
+        disabled={busy}
+        aria-label={`${title}. ${hint}`}
+        onClick={() => {
+          setError(null);
+          onBrowse();
+        }}
+        className="w-full flex items-center gap-3 text-left rounded-lg disabled:cursor-wait"
+      >
+        <span className="w-10 h-10 rounded-lg bg-white border border-line text-ink flex items-center justify-center shrink-0">
+          {busy ? <RefreshCw size={17} className="animate-spin" /> : icon}
+        </span>
+        <span className="min-w-0">
+          <span className="block text-[15.5px] font-medium tracking-[-0.015em] leading-[1.25] text-ink">
             {busy ? busyLabel : dragging ? 'Solte os arquivos aqui' : title}
-          </div>
-          <div className="text-[13px] text-[#5B6F67] mt-0.5 truncate">{hint}</div>
-        </div>
-      </div>
+          </span>
+          <span className="block text-[12.5px] text-mute mt-0.5 truncate">{hint}</span>
+        </span>
+      </button>
 
       {!busy && (
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
           {loadedItems.length > 0 ? (
             <>
-              <CheckCircle2 size={17} className="text-[#12663F] shrink-0 mr-0.5" />
-              {loadedItems.slice(0, 4).map((name, i) => (
+              <CheckCircle2 size={16} className="text-pass shrink-0 mr-0.5" aria-hidden="true" />
+              {loadedItems.slice(0, 4).map((item) => (
                 <span
-                  key={`${name}-${i}`}
-                  className="bg-white rounded-full px-3 py-1 text-[12.5px] text-[#0B2E25] max-w-[165px] truncate"
+                  key={item.id}
+                  className="inline-flex items-center gap-1 bg-white border border-line rounded-md pl-2.5 pr-1 py-0.5 text-[12px] text-ink max-w-[200px]"
                 >
-                  {name}
+                  <span className="truncate">{item.name}</span>
+                  {onRemoveItem && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveItem(item.id)}
+                      aria-label={`Remover ${item.name}`}
+                      className="w-5 h-5 rounded flex items-center justify-center text-faint hover:bg-sunken hover:text-ink transition-colors shrink-0"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
                 </span>
               ))}
               {loadedItems.length > 4 && (
-                <span className="bg-white rounded-full px-2.5 py-1 text-[12.5px] font-medium text-[#0B2E25]">
-                  +{loadedItems.length - 4}
-                </span>
+                <span className="font-mono text-[11.5px] text-mute px-1.5 tabular-nums">+{loadedItems.length - 4}</span>
               )}
-              <span className="text-[12.5px] text-[#5B6F67] ml-1">· clique para adicionar/trocar</span>
+              <span className="text-[12px] text-faint ml-1">· clique acima para adicionar</span>
             </>
           ) : loadedLabel ? (
             <>
-              <CheckCircle2 size={17} className="text-[#12663F] shrink-0" />
-              <span className="bg-white rounded-full px-3 py-1 text-[12.5px] text-[#0B2E25] truncate max-w-full">
+              <CheckCircle2 size={16} className="text-pass shrink-0" aria-hidden="true" />
+              <span className="bg-white border border-line rounded-md px-2.5 py-0.5 text-[12px] text-ink truncate max-w-full">
                 {loadedLabel}
               </span>
-              <span className="text-[12.5px] text-[#5B6F67]">· clique para trocar</span>
+              <span className="text-[12px] text-faint">· clique acima para trocar</span>
             </>
           ) : (
-            <span className="text-[14px] text-[#5B6F67]">
-              Clique para escolher ou arraste {onFiles ? 'as imagens' : 'o arquivo'} aqui.
+            <span className="font-mono text-[11.5px] text-faint">
+              Clique ou arraste {onFiles ? 'as imagens' : 'o arquivo'} aqui
             </span>
           )}
         </div>
       )}
 
       {error && !busy && (
-        <div className="mt-2 flex items-center gap-1.5 text-[12.5px] text-[#8C2620] font-medium">
+        <div role="alert" className="mt-2 flex items-center gap-1.5 text-[12.5px] text-fail font-medium">
           <AlertTriangle size={14} className="shrink-0" />
           <span>{error}</span>
         </div>

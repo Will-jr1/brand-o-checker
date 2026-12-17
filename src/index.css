@@ -2,21 +2,50 @@
 
 @theme {
   --font-sans: "Inter Tight", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --color-paper: #F1F0E4;
-  --color-ink: #0B2E25;
-  --color-mute: #5B6F67;
-  --color-forest: #0C3B2E;
-  --color-sand: #E8E7D5;
-  --color-lav: #E7E3FB;
-  --color-sky: #D3E7F7;
-  --color-violet: #BEB0F3;
+  /* Superfícies */
+  --color-paper: #F7F7F5;
+  --color-sunken: #F3F3EE;
+
+  /* Texto */
+  --color-ink: #0A0A0A;
+  --color-ink-hover: #262626;
+  --color-mute: #5C5C57;
+  --color-faint: #7A7A73;
+
+  /* Linhas */
+  --color-line: #E2E2DC;
+  --color-line-soft: #EFEFEA;
+  --color-line-strong: #D8D8D0;
+
+  /* Status: um par texto/fundo por estado, usado em badges, chips e métricas */
+  --color-pass: #0E5A36;
+  --color-pass-bg: #E6F4EC;
+  --color-warn: #7A4B00;
+  --color-warn-strong: #A16207;
+  --color-warn-bg: #FEF3D9;
+  --color-fail: #991B1B;
+  --color-fail-bg: #FCE8E6;
+
+  /* Único acento do app: marca o que está fora da paleta (mapa de desvios, destaque no PDF) */
+  --color-flag: #FF2E93;
+}
+
+/* Rótulo técnico em caixa-alta, usado em todas as seções */
+@utility eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.2;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-faint);
 }
 
 @layer base {
   html {
     scroll-behavior: smooth;
+    color-scheme: light;
   }
 
   body {
@@ -24,13 +53,35 @@
     background-color: var(--color-paper);
     color: var(--color-ink);
     line-height: 1.5;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  ::selection {
+    background-color: var(--color-ink);
+    color: var(--color-paper);
+  }
+
   :focus-visible {
-    outline: 2px solid var(--color-forest);
-    outline-offset: 3px;
+    outline: 1.5px solid var(--color-ink);
+    outline-offset: 2px;
   }
 }
 

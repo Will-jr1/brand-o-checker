@@ -115,6 +115,8 @@ export default function DeviationViewer({ src, alt, palette, toleranceDeltaE, ch
   const onHandleKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'ArrowLeft') { e.preventDefault(); setSplit((s) => Math.max(0, s - 5)); }
     if (e.key === 'ArrowRight') { e.preventDefault(); setSplit((s) => Math.min(100, s + 5)); }
+    if (e.key === 'Home') { e.preventDefault(); setSplit(0); }
+    if (e.key === 'End') { e.preventDefault(); setSplit(100); }
   };
 
   const copyHex = async (hex: string) => {
@@ -130,8 +132,12 @@ export default function DeviationViewer({ src, alt, palette, toleranceDeltaE, ch
   return (
     <div>
       {hasPalette && (
-        <div className="mb-3 flex items-center gap-2 flex-wrap">
-          <div role="tablist" aria-label="Modo de visualização da peça" className="inline-flex bg-[#F1F0E4] rounded-full p-1 gap-0.5">
+        <div className="mb-3 flex items-center gap-3 flex-wrap">
+          <div
+            role="tablist"
+            aria-label="Modo de visualização da peça"
+            className="inline-flex bg-sunken rounded-md p-0.5 border border-line-strong"
+          >
             {MODES.map((m) => {
               const disabled = m.id !== 'original' && !analysis;
               const selected = view === m.id;
@@ -143,8 +149,8 @@ export default function DeviationViewer({ src, alt, palette, toleranceDeltaE, ch
                   aria-selected={selected}
                   disabled={disabled}
                   onClick={() => setMode(m.id)}
-                  className={`px-3.5 py-1.5 rounded-full text-[13px] font-medium transition-colors ${
-                    selected ? 'bg-[#0C3B2E] text-white' : 'text-[#0B2E25] hover:bg-white'
+                  className={`px-3 py-1.5 rounded text-[12.5px] font-medium transition-colors ${
+                    selected ? 'bg-ink text-paper' : 'text-mute hover:text-ink'
                   } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
                 >
                   {m.label}
@@ -152,123 +158,134 @@ export default function DeviationViewer({ src, alt, palette, toleranceDeltaE, ch
               );
             })}
           </div>
-          {status === 'loading' && <span className="text-[12.5px] text-[#5B6F67]">Calculando desvios…</span>}
-          {status === 'error' && <span className="text-[12.5px] text-[#8C2620]">Não foi possível medir os desvios desta peça.</span>}
+          <span role="status" className="font-mono text-[11.5px]">
+            {status === 'loading' && <span className="text-mute">Calculando desvios…</span>}
+            {status === 'error' && <span className="text-fail">Não foi possível medir os desvios desta peça.</span>}
+          </span>
         </div>
       )}
 
-      <div
-        ref={stageRef}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        className={`relative inline-block w-full rounded-[16px] overflow-hidden bg-[#F1F0E4] ${
-          view === 'comparar' ? 'cursor-ew-resize touch-pan-y' : ''
-        }`}
-      >
-        <img
-          src={src}
-          alt={alt}
-          draggable={false}
-          style={view === 'desvios' ? { filter: 'grayscale(1)', opacity: 0.35 } : undefined}
-          className="block w-full h-auto max-h-[520px] object-contain mx-auto select-none transition-[opacity,filter] duration-200"
-        />
-
-        {view === 'original' && children}
-
-        {view === 'desvios' && (
-          <canvas
-            ref={overlayRef}
-            role="img"
-            aria-label="Mapa de pixels fora da paleta oficial"
-            className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+      {/* O palco tem exatamente o tamanho da imagem: pins, mapa de desvios e divisor usam as mesmas coordenadas,
+          inclusive em peças verticais (stories, feed 4:5), onde a imagem não ocupa a largura toda. */}
+      <div className="rounded-lg bg-sunken border border-line flex justify-center p-2">
+        <div
+          ref={stageRef}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          className={`relative inline-block max-w-full overflow-hidden rounded ${
+            view === 'comparar' ? 'cursor-ew-resize touch-pan-y' : ''
+          }`}
+        >
+          <img
+            src={src}
+            alt={alt}
+            draggable={false}
+            style={view === 'desvios' ? { filter: 'grayscale(1)', opacity: 0.35 } : undefined}
+            className="block w-auto h-auto max-w-full max-h-[520px] select-none transition-[opacity,filter] duration-200"
           />
-        )}
 
-        {view === 'comparar' && (
-          <>
+          {view === 'original' && children}
+
+          {view === 'desvios' && (
             <canvas
-              ref={snappedRef}
+              ref={overlayRef}
               role="img"
-              aria-label="Peça com as cores fora da paleta trocadas pelo token oficial mais próximo"
-              style={{ clipPath: `inset(0 0 0 ${split}%)` }}
-              className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+              aria-label="Mapa de pixels fora da paleta oficial"
+              className="absolute inset-0 w-full h-full pointer-events-none"
             />
-            <span className="absolute top-2.5 left-2.5 bg-white/90 text-[#0B2E25] text-[11.5px] font-semibold px-2.5 py-1 rounded-full pointer-events-none">
-              Antes
-            </span>
-            <span className="absolute top-2.5 right-2.5 bg-[#0C3B2E] text-white text-[11.5px] font-semibold px-2.5 py-1 rounded-full pointer-events-none">
-              Depois (na paleta)
-            </span>
-            <div
-              role="slider"
-              tabIndex={0}
-              aria-label="Divisor antes e depois"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(split)}
-              onKeyDown={onHandleKey}
-              style={{ left: `${split}%` }}
-              className="absolute top-0 bottom-0 -translate-x-1/2 w-6 flex items-center justify-center outline-none group"
-            >
-              <span className="absolute inset-y-0 w-[2px] bg-white shadow-[0_0_0_1px_rgba(11,46,37,0.35)]" />
-              <span className="relative w-8 h-8 rounded-full bg-white border border-[#0B2E25]/30 text-[#0B2E25] text-[13px] flex items-center justify-center shadow group-focus-visible:ring-2 group-focus-visible:ring-[#0C3B2E]">
-                ↔
+          )}
+
+          {view === 'comparar' && (
+            <>
+              <canvas
+                ref={snappedRef}
+                role="img"
+                aria-label="Peça com as cores fora da paleta trocadas pelo token oficial mais próximo"
+                style={{ clipPath: `inset(0 0 0 ${split}%)` }}
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              />
+              <span className="absolute top-2.5 left-2.5 bg-white/90 text-ink font-mono text-[10.5px] uppercase tracking-[0.08em] px-2 py-1 rounded pointer-events-none">
+                Antes
               </span>
-            </div>
-          </>
-        )}
+              <span className="absolute top-2.5 right-2.5 bg-ink text-paper font-mono text-[10.5px] uppercase tracking-[0.08em] px-2 py-1 rounded pointer-events-none">
+                Depois · na paleta
+              </span>
+              <div
+                role="slider"
+                tabIndex={0}
+                aria-label="Divisor antes e depois"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(split)}
+                onKeyDown={onHandleKey}
+                style={{ left: `${split}%` }}
+                className="absolute top-0 bottom-0 -translate-x-1/2 w-6 flex items-center justify-center outline-none group"
+              >
+                <span className="absolute inset-y-0 w-[2px] bg-white shadow-[0_0_0_1px_rgba(10,10,10,0.35)]" />
+                <span className="relative w-8 h-8 rounded-full bg-white border border-ink/30 text-ink text-[13px] flex items-center justify-center shadow group-focus-visible:ring-2 group-focus-visible:ring-ink">
+                  ↔
+                </span>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {analysis && (view === 'desvios' || view === 'comparar') && (
         <div className="mt-4">
-          <p className="text-[14px] text-[#0B2E25]">
+          <p className="text-[14px] text-ink">
             {analysis.offPercent < 0.3 ? (
-              <b className="font-medium">Nenhum desvio relevante: as cores da peça estão dentro da tolerância (ΔE {toleranceDeltaE}).</b>
+              <b className="font-medium">
+                Nenhum desvio relevante: as cores da peça estão dentro da tolerância (ΔE {toleranceDeltaE}).
+              </b>
             ) : (
               <>
                 <b className="font-medium">{fmt(analysis.offPercent)}% da área fora da paleta</b>
-                <span className="text-[#5B6F67]"> · tolerância ΔE {toleranceDeltaE}</span>
+                <span className="text-mute"> · tolerância ΔE {toleranceDeltaE}</span>
               </>
             )}
           </p>
           {view === 'desvios' && analysis.offPercent >= 0.3 && (
-            <p className="text-[12.5px] text-[#5B6F67] mt-1">
-              <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#FF2E93] align-[-1px] mr-1.5" />
+            <p className="text-[12.5px] text-mute mt-1">
+              <span className="inline-block w-2.5 h-2.5 rounded-sm bg-flag align-[-1px] mr-1.5" />
               Rosa = pixels que não casam com nenhum token. O resto da peça aparece esmaecido.
             </p>
           )}
 
           {analysis.groups.length > 0 && (
-            <ul className="list-none p-0 mt-3 grid gap-2">
+            <ul className="list-none p-0 mt-3 grid gap-1.5">
               {analysis.groups.map((g) => (
-                <li key={g.hex} className="flex items-center gap-2.5 bg-[#F1F0E4] rounded-[14px] px-3 py-2 text-[13px]">
-                  <span className="w-[22px] h-[22px] rounded-full border border-black/15 shrink-0" style={{ backgroundColor: g.hex }} />
-                  <span className="font-mono text-[12.5px]">{g.hex}</span>
-                  <span aria-hidden="true" className="text-[#5B6F67]">→</span>
-                  <span className="w-[22px] h-[22px] rounded-full border border-black/15 shrink-0" style={{ backgroundColor: g.nearestHex }} />
+                <li
+                  key={g.hex}
+                  className="flex items-center gap-2.5 bg-paper border border-line rounded-lg px-3 py-2 text-[13px]"
+                >
+                  <span className="w-5 h-5 rounded border border-black/15 shrink-0" style={{ backgroundColor: g.hex }} />
+                  <span className="font-mono text-[12px] tabular-nums">{g.hex}</span>
+                  <span aria-hidden="true" className="text-faint">→</span>
+                  <span className="w-5 h-5 rounded border border-black/15 shrink-0" style={{ backgroundColor: g.nearestHex }} />
                   <span className="min-w-0 truncate">
-                    <span className="font-mono text-[12.5px]">{g.nearestHex}</span>{' '}
-                    <span className="text-[#5B6F67]">{g.nearestName}</span>
+                    <span className="font-mono text-[12px] tabular-nums">{g.nearestHex}</span>{' '}
+                    <span className="text-mute">{g.nearestName}</span>
                   </span>
-                  <span className="ml-auto text-[12px] text-[#5B6F67] whitespace-nowrap">
-                    {fmt(g.percent)}% da área · ΔE {fmt(g.deltaE)}
+                  <span className="ml-auto font-mono text-[11.5px] text-mute whitespace-nowrap tabular-nums">
+                    {fmt(g.percent)}% · ΔE {fmt(g.deltaE)}
                   </span>
                   <button
                     type="button"
                     onClick={() => void copyHex(g.nearestHex)}
                     aria-label={`Copiar ${g.nearestHex}`}
-                    className="shrink-0 w-7 h-7 rounded-full bg-white text-[#0B2E25] flex items-center justify-center hover:bg-[#E7E3FB] transition-colors"
+                    className="shrink-0 w-7 h-7 rounded-md bg-white border border-line text-ink flex items-center justify-center hover:border-ink transition-colors"
                   >
-                    {copied === g.nearestHex ? <Check size={14} /> : <Copy size={14} />}
+                    {copied === g.nearestHex ? <Check size={14} className="text-pass" /> : <Copy size={14} />}
                   </button>
                 </li>
               ))}
             </ul>
           )}
 
-          <p className="text-[12px] text-[#5B6F67] mt-3">
+          <p className="text-[12px] text-faint mt-3">
             Bordas e contornos finos (antialiasing, texto fino) não entram na medição para não gerar falso desvio.
           </p>
         </div>
