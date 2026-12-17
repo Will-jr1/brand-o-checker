@@ -1545,7 +1545,7 @@ export default function App() {
       <footer className="bg-[#0C3B2E] text-[#F1F0E4] rounded-t-[32px] pt-8 overflow-hidden">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-10">
           <div className="flex justify-between gap-4 flex-wrap text-[13.5px] opacity-80">
-            <span>© 2026 Brand-o-checker</span>
+            <span>© 2026 Brand-o-checker por Will jr.</span>
             <span>Prova de conceito</span>
           </div>
           <div
