@@ -1,6 +1,6 @@
 import { extractRules, fail } from './_gemini.js';
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 export async function POST(request: Request) {
   try {

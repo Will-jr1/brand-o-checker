@@ -29,6 +29,8 @@ import type {
 } from './types';
 import { extractManualFromPdfLocal } from './lib/pdfLocal';
 import type { ManualXray } from './lib/manualXray';
+import StyleGuidePanel from './components/StyleGuidePanel';
+import type { StyleGuide } from './types';
 import UploadDropzone from './components/UploadDropzone';
 import DeviationViewer from './components/DeviationViewer';
 import ManualXrayPanel from './components/ManualXray';
@@ -413,7 +415,7 @@ const filterImageFiles = (files: File[]) => {
   return { valid, rejectedCount: files.length - valid.length };
 };
 
-async function extractRulesFromPdf(file: File): Promise<{ rules: BrandRules; warnings: string[] }> {
+async function extractRulesFromPdf(file: File): Promise<{ rules: BrandRules; warnings: string[]; styleGuide?: StyleGuide }> {
   if (file.size > MAX_PDF_BYTES) {
     throw new Error(
       `PDF com ${(file.size / 1048576).toFixed(1)} MB. O limite é ~4 MB: comprima o arquivo ou exporte apenas as páginas de identidade (cores, tipografia, logo).`
@@ -426,7 +428,7 @@ async function extractRulesFromPdf(file: File): Promise<{ rules: BrandRules; war
     body: file
   });
 
-  let data: { rules?: BrandRules; warnings?: string[]; error?: string; detail?: string } | null = null;
+  let data: { styleGuide?: StyleGuide; rules?: BrandRules; warnings?: string[]; error?: string; detail?: string } | null = null;
   try {
     data = await res.json();
   } catch {
@@ -442,7 +444,7 @@ async function extractRulesFromPdf(file: File): Promise<{ rules: BrandRules; war
     const base = data?.error || `Falha na extração (HTTP ${res.status}).`;
     throw new Error(data?.detail ? `${base} Detalhe: ${data.detail}` : base);
   }
-  return { rules: data.rules, warnings: data.warnings ?? [] };
+  return { rules: data.rules, warnings: data.warnings ?? [], styleGuide: data.styleGuide };
 }
 
 async function extractRulesFromDesignSystemUrl(
@@ -484,6 +486,7 @@ export default function App() {
   const [showJsonDrawer, setShowJsonDrawer] = useState(false);
   const [useAiReading, setUseAiReading] = useState(false);
   const [manualXray, setManualXray] = useState<ManualXray | null>(null);
+  const [styleGuide, setStyleGuide] = useState<{ guide: StyleGuide; file: File } | null>(null);
   const [manualFile, setManualFile] = useState<File | null>(null);
   const [manualStatus, setManualStatus] = useState<{
     state: 'idle' | 'loading' | 'ok' | 'error';
@@ -574,6 +577,7 @@ export default function App() {
   const processManualFile = async (file: File) => {
     if (file.name.toLowerCase().endsWith('.json')) {
       setManualXray(null);
+      setStyleGuide(null);
       setManualFile(null);
       setCustomManualName(file.name);
       setManualLoaded(true);
@@ -593,6 +597,7 @@ export default function App() {
       return;
     }
 
+    setStyleGuide(null);
     setManualStatus({
       state: 'loading',
       message: useAiReading ? `Extraindo ${file.name} via IA…` : `Indexando ${file.name} localmente…`
@@ -602,7 +607,21 @@ export default function App() {
       let warnings: string[];
       let xray: ManualXray | null = null;
       if (useAiReading) {
-        ({ rules, warnings } = await extractRulesFromPdf(file));
+        // IA e leitura local em paralelo: a local alimenta o Raio-X e não derruba a IA se falhar
+        const [ai, local] = await Promise.all([
+          extractRulesFromPdf(file),
+          extractManualFromPdfLocal(file).catch(() => null)
+        ]);
+        ({ rules, warnings } = ai);
+        if (ai.styleGuide) setStyleGuide({ guide: ai.styleGuide, file });
+        if (local) {
+          const names = new Map(ai.rules.palette?.colors?.map((c) => [c.hex.toUpperCase(), c.name]));
+          xray = {
+            ...local.xray,
+            colors: local.xray.colors.map((c) => ({ ...c, name: names.get(c.hex) ?? c.name }))
+          };
+          rules = { ...rules, provenance: local.rules.provenance };
+        }
       } else {
         ({ rules, warnings, xray } = await extractManualFromPdfLocal(file, (done, total) =>
           setManualStatus({
@@ -645,6 +664,7 @@ export default function App() {
     try {
       const { rules, warnings } = await extractRulesFromDesignSystemUrl(normalized);
       setManualXray(null);
+      setStyleGuide(null);
       setManualFile(null);
       setCustomManualName(normalized);
       setManualLoaded(true);
@@ -719,6 +739,7 @@ export default function App() {
       result: null
     }));
     setManualXray(null);
+      setStyleGuide(null);
     setManualFile(null);
     setCustomManualName('Aura · manual de exemplo');
     setManualLoaded(true);
@@ -737,6 +758,7 @@ export default function App() {
 
   const handleReset = () => {
     setManualXray(null);
+      setStyleGuide(null);
     setManualFile(null);
     setManualLoaded(false);
     setCustomManualName(null);
@@ -1297,6 +1319,8 @@ export default function App() {
         </section>
 
         {/* RAIO-X DO MANUAL */}
+        {styleGuide && <StyleGuidePanel guide={styleGuide.guide} file={styleGuide.file} />}
+
         {manualXray && (
           <section id="raio-x" className="border-b border-line py-16 bg-white/50">
             <div className="max-w-[1280px] mx-auto px-5 sm:px-10">

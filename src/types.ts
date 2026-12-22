@@ -32,6 +32,21 @@ export interface BrandRules {
   provenance?: Partial<Record<'palette' | 'proportion' | 'contrast', { page: number; text: string }>>;
 }
 
+export interface VoiceGuide {
+  description?: string;
+  traits?: string[];
+  dos?: string[];
+  donts?: string[];
+}
+
+export interface StyleGuide {
+  summary?: string;
+  toneOfVoice?: VoiceGuide;
+  artDirection?: VoiceGuide;
+  /** box = [ymin, xmin, ymax, xmax] de 0 a 1000 */
+  logos?: { label: string; page: number; box: number[] }[];
+}
+
 export interface PresetManual {
   id: string;
   name: string;
