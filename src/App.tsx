@@ -29,6 +29,7 @@ import type {
 } from './types';
 import { extractManualFromPdfLocal } from './lib/pdfLocal';
 import type { ManualXray } from './lib/manualXray';
+import PieceReview from './components/PieceReview';
 import StyleGuidePanel from './components/StyleGuidePanel';
 import type { StyleGuide } from './types';
 import UploadDropzone from './components/UploadDropzone';
@@ -1566,6 +1567,7 @@ export default function App() {
                           </p>
                         </div>
                       ) : (
+                        <>
                         <DeviationViewer
                           src={activeAsset.dataUrl}
                           alt={activeAsset.name}
@@ -1605,6 +1607,13 @@ export default function App() {
                               );
                             })}
                         </DeviationViewer>
+                        <PieceReview
+                          key={activeAsset.id}
+                          src={activeAsset.dataUrl}
+                          rules={activeRules}
+                          guide={styleGuide?.guide}
+                        />
+                        </>
                       )}
 
                       {activeResult && activeResult.annotations.length > 0 && (

@@ -103,14 +103,14 @@ warnings: frases curtas, em português, sobre o que não foi possível ler.`;
 export const fail = (status: number, error: string, detail?: string) =>
   Response.json({ error, detail }, { status });
 
-export async function extractRules(parts: unknown[]): Promise<Response> {
+export async function askGemini(parts: unknown[], system: string, schema: unknown): Promise<any> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return fail(500, 'GEMINI_API_KEY não configurada no servidor.');
 
   const body = JSON.stringify({
-    systemInstruction: { parts: [{ text: SYSTEM }] },
+    systemInstruction: { parts: [{ text: system }] },
     contents: [{ role: 'user', parts }],
-    generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA }
+    generationConfig: { responseMimeType: 'application/json', responseSchema: schema }
   });
 
   let res!: Response;
@@ -137,10 +137,15 @@ export async function extractRules(parts: unknown[]): Promise<Response> {
     .map((p: any) => p.text ?? '')
     .join('');
   try {
-    const out = JSON.parse(text);
-    if (!out.rules) throw new Error('sem rules');
-    return Response.json({ rules: out.rules, styleGuide: out.styleGuide, warnings: out.warnings ?? [] });
+    return JSON.parse(text);
   } catch {
     return fail(502, 'O Gemini não devolveu um JSON válido.', data?.candidates?.[0]?.finishReason);
   }
+}
+
+export async function extractRules(parts: unknown[]): Promise<Response> {
+  const out = await askGemini(parts, SYSTEM, SCHEMA);
+  if (out instanceof Response) return out;
+  if (!out.rules) return fail(502, 'O Gemini não devolveu as regras.');
+  return Response.json({ rules: out.rules, styleGuide: out.styleGuide, warnings: out.warnings ?? [] });
 }
