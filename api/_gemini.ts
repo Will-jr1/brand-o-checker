@@ -8,12 +8,23 @@ const num = { type: 'NUMBER' };
 
 const list = { type: 'ARRAY', items: str };
 const voice = { type: 'OBJECT', properties: { description: str, traits: list, dos: list, donts: list } };
+const items = (props: Record<string, unknown>) => ({
+  type: 'ARRAY',
+  items: { type: 'OBJECT', properties: props, required: Object.keys(props) }
+});
+const crop = { label: str, page: num, box: { type: 'ARRAY', items: num } };
+
 const STYLE_GUIDE = {
   type: 'OBJECT',
   properties: {
     summary: str,
     toneOfVoice: voice,
     artDirection: voice,
+    colors: items({ name: str, hex: str, group: str, usage: str }),
+    typography: items({ ...crop, role: str, weights: str }),
+    typeScale: items({ level: str, spec: str }),
+    logoRules: list,
+    misuses: items(crop),
     logos: {
       type: 'ARRAY',
       items: {
@@ -23,7 +34,7 @@ const STYLE_GUIDE = {
       }
     }
   },
-  required: ['summary', 'toneOfVoice', 'artDirection', 'logos']
+  required: ['summary', 'toneOfVoice', 'artDirection', 'logos', 'colors', 'typography', 'typeScale', 'logoRules', 'misuses']
 };
 
 // Mesmo formato de BrandRules (src/types.ts)
@@ -82,6 +93,11 @@ Cores em hex #RRGGBB. Se houver só RGB, converta. Se houver só CMYK ou Pantone
 expectedShare: "50%" ou "15-30%" quando o material informar; senão, string vazia.
 styleGuide: resumo da marca, tom de voz e direção de arte (description, traits, dos, donts), em português, frases curtas, no máximo 6 itens por lista.
 styleGuide.logos: até 6 versões do logo (principal, negativa, símbolo...). page é a posição da página no arquivo, começando em 1. box é [ymin, xmin, ymax, xmax] de 0 a 1000, justo ao redor do logo. Sem PDF, devolva lista vazia.
+styleGuide.colors: paleta em ordem de hierarquia; group é "Primária", "Apoio" ou "Neutra"; usage diz quando usar.
+styleGuide.typography: uma entrada por família; label é o nome da fonte; page e box apontam o espécime da fonte no manual.
+styleGuide.typeScale: níveis (título, subtítulo, texto) com tamanho, peso e entrelinha, só se o manual informar.
+styleGuide.logoRules: área de proteção, tamanho mínimo e fundos permitidos.
+styleGuide.misuses: até 8 usos proibidos do logo, com page e box do exemplo visual (mesmo formato dos logos); label diz o que não fazer.
 warnings: frases curtas, em português, sobre o que não foi possível ler.`;
 
 export const fail = (status: number, error: string, detail?: string) =>

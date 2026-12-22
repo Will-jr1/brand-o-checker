@@ -43,6 +43,11 @@ export interface StyleGuide {
   summary?: string;
   toneOfVoice?: VoiceGuide;
   artDirection?: VoiceGuide;
+  colors?: { name: string; hex: string; group: string; usage: string }[];
+  typography?: { label: string; role: string; weights: string; page: number; box: number[] }[];
+  typeScale?: { level: string; spec: string }[];
+  logoRules?: string[];
+  misuses?: { label: string; page: number; box: number[] }[];
   /** box = [ymin, xmin, ymax, xmax] de 0 a 1000 */
   logos?: { label: string; page: number; box: number[] }[];
 }

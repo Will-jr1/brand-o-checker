@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+import { parseHex, wcagRatio } from '../lib/color';
 import type { StyleGuide, VoiceGuide } from '../types';
 
 type Logo = NonNullable<StyleGuide['logos']>[number];
@@ -50,7 +52,7 @@ function LogoCard({ file, logo }: { file: File; logo: Logo }) {
       <figcaption className="mt-2 flex justify-between gap-2 text-[12.5px]">
         <span>{logo.label} <span className="text-faint">p. {logo.page}</span></span>
         {url && (
-          <a href={url} download={`logo-p${logo.page}.png`} className="underline">Baixar PNG</a>
+          <a href={url} download={`recorte-p${logo.page}.png`} className="underline">Baixar PNG</a>
         )}
       </figcaption>
     </figure>
@@ -65,7 +67,7 @@ function Voice({ title, v }: { title: string; v?: VoiceGuide }) {
   ] as const;
   return (
     <div>
-      <h3 className="text-[18px] font-medium mb-2">{title}</h3>
+      {title && <h3 className="text-[18px] font-medium mb-2">{title}</h3>}
       {v.description && <p className="text-[14px] text-mute">{v.description}</p>}
       {v.traits && v.traits.length > 0 && <p className="text-[14px] mt-2">{v.traits.join(', ')}</p>}
       <div className="grid sm:grid-cols-2 gap-4 mt-3">
@@ -84,23 +86,131 @@ function Voice({ title, v }: { title: string; v?: VoiceGuide }) {
   );
 }
 
+const grid = 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3';
+
+function Block({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <div id={id} className="scroll-mt-24">
+      <h3 className="text-[22px] font-medium tracking-tight mb-4">{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+function Colors({ colors }: { colors: NonNullable<StyleGuide['colors']> }) {
+  const [copied, setCopied] = useState('');
+  const valid = colors.flatMap((c) => {
+    const rgb = parseHex(c.hex);
+    return rgb ? [{ ...c, rgb }] : [];
+  });
+  // Contraste calculado no navegador, não pela IA
+  const pairs = valid
+    .flatMap((a, i) => valid.slice(i + 1).map((b) => ({ a, b, r: wcagRatio(a.rgb, b.rgb) })))
+    .filter((p) => p.r >= 4.5)
+    .sort((x, y) => y.r - x.r)
+    .slice(0, 8);
+  const copy = (key: string, text: string) =>
+    navigator.clipboard.writeText(text).then(() => setCopied(key), () => {});
+  const css = `:root {\n${valid.map((c, i) => `  --color-${i + 1}: ${c.hex}; /* ${c.name.replace(/\*\//g, '')} */`).join('\n')}\n}`;
+
+  return (
+    <>
+      <div className={grid}>
+        {valid.map((c) => (
+          <button key={c.hex} type="button" onClick={() => copy(c.hex, c.hex)} className="text-left rounded-lg border border-line bg-white overflow-hidden">
+            <span className="block h-24" style={{ backgroundColor: c.hex }} />
+            <span className="block p-3 text-[13px]">
+              <b className="font-medium">{c.name}</b> <span className="text-faint">{c.group}</span>
+              <span className="block font-mono text-[12px]">{copied === c.hex ? 'Copiado' : c.hex}</span>
+              <span className="block text-mute">{c.usage}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+      {pairs.length > 0 && (
+        <>
+          <p className="text-[13px] text-mute mt-5 mb-2">Combinações com contraste para texto (WCAG 4,5:1 ou mais)</p>
+          <div className="flex flex-wrap gap-2">
+            {pairs.map((p) => (
+              <span key={p.a.hex + p.b.hex} className="rounded-md border border-line px-3 py-2 text-[13px]" style={{ color: p.a.hex, backgroundColor: p.b.hex }}>
+                Aa {p.r.toFixed(1)}:1
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+      <button type="button" onClick={() => copy('css', css)} className="mt-4 underline text-[13px]">
+        {copied === 'css' ? 'Variáveis copiadas' : 'Copiar variáveis CSS'}
+      </button>
+    </>
+  );
+}
+
 export default function StyleGuidePanel({ guide, file }: { guide: StyleGuide; file: File }) {
+  const { colors = [], typography = [], typeScale = [], logos = [], logoRules = [], misuses = [] } = guide;
+  const sections = [
+    { id: 'sg-cores', title: 'Cores', show: colors.length > 0, body: <Colors colors={colors} /> },
+    {
+      id: 'sg-tipografia',
+      title: 'Tipografia',
+      show: typography.length + typeScale.length > 0,
+      body: (
+        <>
+          <div className={grid}>
+            {typography.map((t, i) => (
+              <div key={i}>
+                <LogoCard file={file} logo={t} />
+                <p className="text-[12.5px] text-mute mt-1">{t.role} {t.weights}</p>
+              </div>
+            ))}
+          </div>
+          <dl className="mt-4 text-[14px]">
+            {typeScale.map((t) => (
+              <div key={t.level} className="flex justify-between gap-4 border-b border-line py-2">
+                <dt>{t.level}</dt>
+                <dd className="text-mute">{t.spec}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )
+    },
+    {
+      id: 'sg-logo',
+      title: 'Logo',
+      show: logos.length + logoRules.length > 0,
+      body: (
+        <>
+          <div className={grid}>{logos.map((l, i) => <LogoCard key={i} file={file} logo={l} />)}</div>
+          <ul className="list-disc pl-4 mt-4 text-[14px] text-mute">{logoRules.map((r) => <li key={r}>{r}</li>)}</ul>
+        </>
+      )
+    },
+    {
+      id: 'sg-proibidos',
+      title: 'Usos proibidos',
+      show: misuses.length > 0,
+      body: <div className={grid}>{misuses.map((l, i) => <LogoCard key={i} file={file} logo={l} />)}</div>
+    },
+    { id: 'sg-tom', title: 'Tom de voz', show: !!guide.toneOfVoice, body: <Voice title="" v={guide.toneOfVoice} /> },
+    { id: 'sg-arte', title: 'Direção de arte', show: !!guide.artDirection, body: <Voice title="" v={guide.artDirection} /> }
+  ].filter((s) => s.show);
+
   return (
     <section aria-label="Style guide" className="border-b border-line py-16">
-      <div className="max-w-[1280px] mx-auto px-5 sm:px-10 grid gap-8">
-        <header>
+      <div className="max-w-[1280px] mx-auto px-5 sm:px-10">
+        <header className="mb-10">
           <h2 className="text-[32px] font-medium tracking-tight">Style guide</h2>
           <p className="text-mute max-w-[70ch]">{guide.summary}</p>
           <p className="text-[12.5px] text-faint mt-1">Gerado por IA: confira com o manual antes de usar.</p>
         </header>
-        {guide.logos && guide.logos.length > 0 && (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {guide.logos.map((l, i) => <LogoCard key={i} file={file} logo={l} />)}
+        <div className="grid gap-10 lg:grid-cols-[180px_minmax(0,1fr)]">
+          <nav aria-label="Seções do style guide" className="flex flex-wrap gap-3 lg:flex-col lg:sticky lg:top-24 lg:self-start text-[14px]">
+            {sections.map((s) => <a key={s.id} href={`#${s.id}`} className="text-mute hover:text-ink">{s.title}</a>)}
+          </nav>
+          <div className="grid gap-14">
+            {sections.map((s) => <Block key={s.id} id={s.id} title={s.title}>{s.body}</Block>)}
           </div>
-        )}
-        <div className="grid gap-8 lg:grid-cols-2">
-          <Voice title="Tom de voz" v={guide.toneOfVoice} />
-          <Voice title="Direção de arte" v={guide.artDirection} />
         </div>
       </div>
     </section>
