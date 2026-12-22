@@ -1,5 +1,7 @@
 // Cliente mínimo da API do Gemini (REST, sem SDK). O "_" impede a Vercel de criar uma rota.
-const MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+// Se o primeiro modelo estiver sobrecarregado, tenta os próximos
+const MODELS = [process.env.GEMINI_MODEL || 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+const BUSY = [429, 500, 503];
 
 const str = { type: 'STRING' };
 const num = { type: 'NUMBER' };
@@ -66,22 +68,28 @@ export async function extractRules(parts: unknown[]): Promise<Response> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return fail(500, 'GEMINI_API_KEY não configurada no servidor.');
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
-    {
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: SYSTEM }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA }
+  });
+
+  let res!: Response;
+  let data: any = null;
+  for (const model of MODELS) {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM }] },
-        contents: [{ role: 'user', parts }],
-        generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA }
-      })
-    }
-  );
+      body
+    });
+    data = await res.json().catch(() => null);
+    if (!BUSY.includes(res.status)) break;
+  }
 
-  const data: any = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg = res.status === 429 ? 'Limite de uso do Gemini atingido.' : 'O Gemini recusou a requisição.';
+    const msg = BUSY.includes(res.status)
+      ? 'O Gemini está sobrecarregado ou no limite de uso. Tente de novo em instantes.'
+      : 'O Gemini recusou a requisição.';
     return fail(502, msg, data?.error?.message ?? `HTTP ${res.status}`);
   }
 
